@@ -1,5 +1,6 @@
 """Bounded monthly sales aggregates, independent of communication history."""
 from datetime import date, datetime, timedelta
+from calendar import monthrange
 from zoneinfo import ZoneInfo
 from sqlalchemy import String, any_, bindparam, cast, select, func
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -19,9 +20,11 @@ def dashboard_client_condition(names):
     return identity == any_(selected)
 
 
-def monthly_sales_query(year, names, *, compare=False, as_of=None):
-    start = date(year - 1 if compare else year, 1, 1)
-    end = min(date(year + 1, 1, 1), as_of + timedelta(days=1)) if as_of else date(year + 1, 1, 1)
+def monthly_sales_query(year, names, *, compare=False, as_of=None, date_from=None, date_to=None):
+    start = date_from or date(year - 1 if compare else year, 1, 1)
+    end = date_to + timedelta(days=1) if date_to else date(year + 1, 1, 1)
+    if as_of:
+        end = min(end, as_of + timedelta(days=1))
     # Both monthly aggregates reuse this narrow, filtered receipt set. Client
     # normalization and large array membership appear only once in the SQL.
     sales = select(Sale.id, Sale.sale_date, Sale.total_amount).where(
@@ -57,6 +60,8 @@ def business_today():
 
 async def dashboard_sales(db, payload):
     today = business_today()
+    if payload.date_from:
+        return await dashboard_period_sales(db, payload, today)
     years = {year: [{"month": n, "revenue": 0, "checks": 0, "units": 0} for n in range(1, 13)]
              for year in (payload.year, payload.year - 1)}
     if payload.managers:
@@ -78,3 +83,41 @@ async def dashboard_sales(db, payload):
     # to distinguish future months from real zero-sales months.
     return {"items": years[payload.year], "previous_items": years[payload.year - 1],
             "year": payload.year, "previous_year": payload.year - 1, "as_of": today}
+
+
+def previous_year_day(value):
+    return value.replace(year=value.year - 1, day=min(value.day, monthrange(value.year - 1, value.month)[1]))
+
+
+def period_months(start, end):
+    rows = []
+    cursor = start.replace(day=1)
+    while cursor <= end:
+        rows.append({"year": cursor.year, "month": cursor.month, "revenue": 0, "checks": 0, "units": 0})
+        cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+    return rows
+
+
+async def dashboard_period_sales(db, payload, today):
+    ranges = [(payload.date_from, payload.date_to),
+              (previous_year_day(payload.date_from), previous_year_day(payload.date_to))]
+    series = [period_months(start, end) for start, end in ranges]
+    if payload.managers:
+        async with heavy_operation("calltrack_dashboard"):
+            mapping = await get_client_managers()
+            selected = {manager_key(value) for value in payload.managers}
+            names = [name for name, owner in mapping.items() if manager_key(owner) in selected]
+            if names:
+                ensure_headroom()
+                async with report_transaction(db) as session:
+                    # Separate aggregates keep overlapping comparison periods exact,
+                    # including partial months and ranges crossing New Year.
+                    for rows, (start, end) in zip(series, ranges):
+                        index = {(row["year"], row["month"]): row for row in rows}
+                        query = monthly_sales_query(payload.year, names, as_of=today, date_from=start, date_to=end)
+                        for record in (await session.execute(query)).mappings():
+                            row = dict(record)
+                            index[(int(row["year"]), int(row["month"]))].update(row)
+    return {"items": series[0], "previous_items": series[1], "year": payload.year,
+            "previous_year": payload.year - 1, "as_of": today,
+            "date_from": payload.date_from, "date_to": payload.date_to}

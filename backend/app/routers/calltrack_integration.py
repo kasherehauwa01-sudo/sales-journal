@@ -105,7 +105,7 @@ from app.schemas.calltrack import CalltrackDashboardSalesRequest, CalltrackDashb
 from app.services.calltrack_dashboard import dashboard_sales
 
 
-@router.post("/dashboard-sales", response_model=CalltrackDashboardSalesResponse, dependencies=[Depends(require_calltrack_token)])
+@router.post("/dashboard-sales", response_model=CalltrackDashboardSalesResponse, response_model_exclude_none=True, dependencies=[Depends(require_calltrack_token)])
 async def calltrack_dashboard_sales(payload: CalltrackDashboardSalesRequest, db: AsyncSession = Depends(get_db)):
     try:
         return await dashboard_sales(db, payload)

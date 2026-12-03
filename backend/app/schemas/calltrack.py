@@ -203,10 +203,21 @@ class CalltrackCategoryDetailsResponse(BaseModel):
 class CalltrackDashboardSalesRequest(BaseModel):
     year: int = Field(ge=2000, le=2100)
     managers: list[str] = Field(max_length=500)
+    date_from: date | None = None
+    date_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_period(self):
+        if (self.date_from is None) != (self.date_to is None):
+            raise ValueError("Both period dates are required")
+        if self.date_from and not (date(2000, 1, 1) <= self.date_from <= self.date_to <= date(2100, 12, 31)):
+            raise ValueError("Invalid dashboard period")
+        return self
 
 
 class CalltrackDashboardSalesMonth(BaseModel):
     month: int = Field(ge=1, le=12)
+    year: int | None = None
     revenue: Decimal
     checks: int
     units: Decimal
@@ -219,8 +230,10 @@ class CalltrackDashboardSalesMonth(BaseModel):
 
 
 class CalltrackDashboardSalesResponse(BaseModel):
-    items: list[CalltrackDashboardSalesMonth] = Field(min_length=12, max_length=12)
-    previous_items: list[CalltrackDashboardSalesMonth] = Field(min_length=12, max_length=12)
+    items: list[CalltrackDashboardSalesMonth] = Field(min_length=1, max_length=1212)
+    previous_items: list[CalltrackDashboardSalesMonth] = Field(min_length=1, max_length=1212)
     year: int
     previous_year: int
     as_of: date
+    date_from: date | None = None
+    date_to: date | None = None

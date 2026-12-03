@@ -25,10 +25,11 @@ def contract():
     root = Path(os.environ.get("CALLTRACK_ROOT", Path(__file__).resolve().parents[3] / "Calltrack"))
     assert (root / "api/dashboard_sales.php").exists(), "Set CALLTRACK_ROOT to the Calltrack checkout"
     source = (root / "api/dashboard_sales.php").read_text()
-    match = re.search(r"salesJournalRequest\('([^']+)','([^']+)',\[([^]]+)\]\)", source)
+    match = re.search(r"salesJournalRequest\('([^']+)','([^']+)',\[([^]]+)\]\+\$period\)", source)
     assert match, "Calltrack dashboard upstream call changed: review contract"
     method, url, fields = match.groups()
     assert set(re.findall(r"'([^']+)'\s*=>", fields)) == {"year", "managers"}
+    assert '$period=dashboardSalesPeriod($input)' in source
     transport = (root / "api/sales_journal.php").read_text()
     assert "'Authorization: Bearer '.$token" in transport
     return method, url
