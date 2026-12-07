@@ -53,7 +53,7 @@ export function FolderFilter({ value, onChange }: { value: string[]; onChange: (
       </li>;
     });
   }
-  return <div className="folder-filter" data-pdf-hidden>
+  return <div className="folder-filter">
     <span>Поиск по папке</span>
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
       {value.length ? `Выбрано папок: ${value.length}` : 'Все папки'} {open ? '▴' : '▾'}

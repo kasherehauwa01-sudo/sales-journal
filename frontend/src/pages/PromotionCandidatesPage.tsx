@@ -1,7 +1,5 @@
 import {CategoryTreeFilter} from "../components/CategoryTreeFilter";
 import { FolderFilter } from "../components/FolderFilter";
-import { PdfExportButton, usePdfData } from "../components/PdfExportButton";
-import { assertSameSnapshot, assertVisibleRows, assertComplete } from "../services/reportPdf";
 import {ProductPhoto} from "../components/ProductPhoto";
 import {CatalogValueSelect} from "../components/CatalogValueSelect";
 import {ReportActions,ReportEmpty} from '../components/ReportActions';
@@ -112,19 +110,8 @@ export function PromotionCandidatesPage() {
           };
     },
   );
-  const { data: baseResult, loading } = controller;
-  const [result,setPdfData]=usePdfData(baseResult);
-  async function preparePdf(signal:AbortSignal) {
-    if(!baseResult?.report) return;
-    const {tab:_,...payload}=controller.snapshot!;
-    const full=await reportJson<Report>("/reports/promotion-candidates?full=true",signal,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-    assertComplete(full.items,full.total);
-    assertSameSnapshot(baseResult.report.total,full.total);
-    assertSameSnapshot(baseResult.report.catalog_available,full.catalog_available);
-    assertSameSnapshot(baseResult.report.summary,full.summary);
-    assertVisibleRows(baseResult.report.items,full.items,"key");
-    setPdfData({report:full});
-  }
+  const { data: result, loading } = controller;
+
   const data = result?.report,
     history = result?.history;
   const rows = useMemo(
@@ -134,7 +121,7 @@ export function PromotionCandidatesPage() {
       ),
     [data, sort],
   );
-  useEffect(()=>setCheckedKeys(new Set()),[baseResult,tab]);
+  useEffect(()=>setCheckedKeys(new Set()),[result,tab]);
   const checkedRows=rows.filter(row=>checkedKeys.has(row.key));
   const allChecked=rows.length>0&&checkedRows.length===rows.length;
   useEffect(()=>{if(allCheckbox.current)allCheckbox.current.indeterminate=checkedRows.length>0&&!allChecked;},[checkedRows.length,allChecked]);
@@ -170,7 +157,6 @@ export function PromotionCandidatesPage() {
   return (
     <div className={`page ${checkedRows.length>0&&tab==="candidates"?"promotion-has-selection":""}`}>
       <div className="page-title">
-        <PdfExportButton report="promotion-candidates" snapshot={controller.snapshot} disabled={controller.busy || controller.dirty} prepare={preparePdf} restore={()=>setPdfData(undefined)}/>
         <div>
           <h1>Кандидаты в акцию</h1>
           <p>Объяснимые сигналы для маркетолога, а не автоматическое решение</p>
