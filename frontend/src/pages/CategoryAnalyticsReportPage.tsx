@@ -1,7 +1,5 @@
 import { FolderFilter } from "../components/FolderFilter";
 import {CategoryTreeFilter} from "../components/CategoryTreeFilter";
-import { assertComplete, assertVisibleRows, assertSameSnapshot } from "../services/reportPdf";
-import { PdfExportButton, usePdfData } from "../components/PdfExportButton";
 import { BrandFilter } from "../components/BrandFilter";
 import {SaleDrawer} from "../components/SaleDrawer";
 import type {Sale} from "../types";
@@ -67,7 +65,7 @@ export function CategoryAnalyticsReportPage() {
     [growthMode, setGrowthMode] = useState("previous_period"),
     [declineMode, setDeclineMode] = useState("previous_period"),
     [detailMode, setDetailMode] = useState("previous_period"),
-    [baseProductSales, setProductSales] = useState<{
+    [productSales, setProductSales] = useState<{
       items: Sale[];
       page: number;
       pages: number;
@@ -75,25 +73,7 @@ export function CategoryAnalyticsReportPage() {
     }>(),
     [salesProduct, setSalesProduct] = useState<Detail["products"][number]>(),
     [sale, setSale] = useState<Sale>();
-  const [productSales, setPdfSales] = usePdfData(baseProductSales);
-  async function preparePdf(signal: AbortSignal) {
-    if (!salesProduct || !baseProductSales) return;
-    const full = await reportJson<NonNullable<typeof baseProductSales>>(
-      `/reports/category-analytics/product-sales/list?${query({
-        ...controller.snapshot!,
-        categories: undefined,
-        code: salesProduct.code || undefined,
-        article: salesProduct.article || undefined,
-        name: salesProduct.name,
-        full: true,
-      })}`,
-      signal,
-    );
-    assertComplete(full.items, full.total);
-    assertSameSnapshot(baseProductSales.total, full.total);
-    assertVisibleRows(baseProductSales.items, full.items, "id");
-    setPdfSales(full);
-  }
+
   const { data: filters } = useApi<{ departments: string[] }>("/filters"),
     { data: managers } = useApi<string[]>("/integrations/clients-vr/managers"),
     { data: buyerTypes } = useApi<string[]>(
@@ -289,13 +269,6 @@ export function CategoryAnalyticsReportPage() {
   return (
     <div className="page category-report">
       <div className="page-title">
-        <PdfExportButton
-          report="category-analytics"
-          snapshot={controller.snapshot}
-          disabled={controller.busy || controller.dirty}
-          prepare={preparePdf}
-          restore={() => setPdfSales(undefined)}
-        />
         <div>
           <h1>Аналитика категорий</h1>
           <p>Структура продаж и вклад товарных групп в изменение выручки</p>
@@ -877,13 +850,6 @@ export function CategoryAnalyticsReportPage() {
           >
             <div className="drawer-head">
               <h2>Продажи: {salesProduct.name}</h2>
-              <PdfExportButton
-                report="category-analytics"
-                snapshot={controller.snapshot}
-                disabled={controller.busy || controller.dirty}
-                prepare={preparePdf}
-                restore={() => setPdfSales(undefined)}
-              />
               <button onClick={() => setSalesProduct(undefined)}>
                 Закрыть
               </button>

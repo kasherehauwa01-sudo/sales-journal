@@ -1,5 +1,4 @@
 import { FolderFilter } from "../components/FolderFilter";
-import { PdfExportButton } from "../components/PdfExportButton";
 import { BrandFilter } from "../components/BrandFilter";
 import { CategoryTreeFilter } from "../components/CategoryTreeFilter";
 import { MultiSelect } from "../components/MultiSelect";
@@ -96,7 +95,6 @@ export function SalesDynamicsReportPage() {
   return (
     <div className="page sales-dynamics-report">
       <div className="page-title">
-        <PdfExportButton report="sales-dynamics" snapshot={controller.snapshot} disabled={controller.busy || controller.dirty}/>
         <div>
           <h1>Динамика продаж</h1>
           <p>Отчеты · сравнение с предыдущим периодом и прошлым годом</p>

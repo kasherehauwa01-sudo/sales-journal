@@ -73,7 +73,7 @@ class FullReportRoute(APIRoute):
         from app.services.product_analytics_runtime import ensure_headroom
         values = parse_qs(scope.get('query_string', b'').decode('ascii', errors='ignore')).get('full', [])
         if any(value.lower() in {'true','1','yes','on'} for value in values):
-            async with heavy_operation('full_report_pdf_data'):
+            async with heavy_operation('full_report_data'):
                 ensure_headroom()
                 return await super().handle(scope, receive, send)
         return await super().handle(scope, receive, send)

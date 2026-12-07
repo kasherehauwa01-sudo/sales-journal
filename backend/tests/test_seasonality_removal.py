@@ -9,16 +9,15 @@ import pytest
 from pydantic import ValidationError
 from app.models import Base, SalesSourceState
 from app.services import sales_revision, source_control
-from app.routers import promotion_candidates_report as promotion, report_pdf
+from app.routers import promotion_candidates_report as promotion
 from test_catalog_directory import database
 
 
-def test_removed_routes_and_pdf_report():
+def test_removed_routes():
     import httpx
     import app.main
 
     assert not any("/reports/seasonality" in r.path for r in app.main.app.routes)
-    assert "seasonality" not in report_pdf.REPORTS
 
     async def run():
         async with httpx.AsyncClient(

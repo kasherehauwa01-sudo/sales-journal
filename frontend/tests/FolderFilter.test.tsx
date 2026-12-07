@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { filterText } from '../src/services/reportPdf';
 import { FolderFilter } from '../src/components/FolderFilter';
 import { SalesDynamicsReportPage } from '../src/pages/SalesDynamicsReportPage';
 vi.mock('recharts', () => {
@@ -47,8 +46,4 @@ it('sends the folder selection only when building the report', async () => {
   expect(fetch.mock.calls.some(([url]) => url.includes('/sales-dynamics?'))).toBe(false);
   fireEvent.click(screen.getByRole('button', {name: /Сформировать/}));
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => new URL(url, 'http://test').searchParams.getAll('folders').includes('Посуда'))).toBe(true));
-});
-
-it('prints selected folder paths in PDF filter descriptions', () => {
-  expect(filterText({folders:['Посуда|Стекло']})).toBe('Поиск по папке: Посуда / Стекло');
 });

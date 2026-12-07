@@ -258,6 +258,9 @@ beforeEach(() => {
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 });
 afterEach(() => {
+  // Covers initial, generated, and detail views exercised by this suite.
+  expect(screen.queryAllByRole("button", { name: /PDF/i })).toHaveLength(0);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/reports/pdf"))).toBe(false);
   cleanup();
   vi.unstubAllGlobals();
 });

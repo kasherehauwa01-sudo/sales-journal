@@ -1,6 +1,4 @@
 import { FolderFilter } from "../components/FolderFilter";
-import { assertComplete, assertVisibleRows, assertSameSnapshot } from "../services/reportPdf";
-import { PdfExportButton, usePdfData } from "../components/PdfExportButton";
 import { BrandFilter } from "../components/BrandFilter";
 import { CategoryTreeFilter } from "../components/CategoryTreeFilter";
 import {ReportActions,ReportEmpty} from '../components/ReportActions';
@@ -64,13 +62,8 @@ export function StoreAnalyticsReportPage() {
     group_by: string;
     points: Array<Record<string, string | number>>;
   }>();
-  const [baseSales, setSales] = useState<{ items: DetailSale[]; total:number }>();
-  const [sales,setPdfSales]=usePdfData(baseSales);
-  async function preparePdf(signal:AbortSignal) {
-    if(!selected||!data) return;
-    const full=await reportJson<{items:DetailSale[];total:number}>(`/reports/store-analytics/stores/${encodeURIComponent(selected.store)}/sales?${query({...controller.snapshot!,date_from:data.period.start,date_to:data.period.end,full:true})}`,signal);
-    assertComplete(full.items,full.total);assertSameSnapshot(baseSales?.total,full.total);assertVisibleRows(baseSales?.items||[],full.items,"id");setPdfSales(full);
-  }
+  const [sales, setSales] = useState<{ items: DetailSale[]; total:number }>();
+
   function openStore(row: StoreRow, selectedGroup = group) {
     if (!controller.snapshot || !data) return;
     const detailParams = query({
@@ -173,7 +166,6 @@ export function StoreAnalyticsReportPage() {
   return (
     <div className="page store-report">
       <div className="page-title">
-        <PdfExportButton report="store-analytics" snapshot={controller.snapshot} disabled={controller.busy || controller.dirty} prepare={preparePdf} restore={()=>setPdfSales(undefined)}/>
         <div>
           <h1>Аналитика по магазинам</h1>
           <p>Отчеты · сравнение эффективности подразделений</p>
@@ -386,7 +378,7 @@ export function StoreAnalyticsReportPage() {
             <div className="drawer-head">
               <div>
                 <small>Детализация магазина</small>
-                <h2>{selected.store}</h2><PdfExportButton report="store-analytics" snapshot={controller.snapshot} disabled={controller.busy || controller.dirty} prepare={preparePdf} restore={()=>setPdfSales(undefined)}/>
+                <h2>{selected.store}</h2>
               </div>
               <button onClick={() => setSelected(undefined)}>Закрыть</button>
             </div>
