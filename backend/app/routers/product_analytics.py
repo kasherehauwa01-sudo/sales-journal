@@ -1,4 +1,5 @@
 from app.services.report_folders import FolderRequest, folder_item_condition, resolve_folders, folder_revision
+from app.services.product_search import identifier_condition
 from datetime import date
 from io import BytesIO
 import json
@@ -74,7 +75,7 @@ def _conditions(data,start,end,manager_clients=None,folders=None):
    clients=cast(bindparam("manager_clients",value=manager_clients,unique=True),ARRAY(String))
    result.append(normalized==any_(clients))
   else:result.append(false())
- if data.article:result.append(or_(SaleItem.article.ilike(f"%{data.article.strip()}%"),SaleItem.code.ilike(f"%{data.article.strip()}%")))
+ if data.article:result.append(identifier_condition(data.article))
  if data.search:result.append(SaleItem.name.ilike(f"%{data.search.strip()}%"))
  return result
 

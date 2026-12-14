@@ -1,3 +1,4 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import {CategoryTreeFilter} from "../components/CategoryTreeFilter";
 import { FolderFilter } from "../components/FolderFilter";
 import { useEffect, useState } from "react";
@@ -6,7 +7,6 @@ import {
   Legend,
   Line,
   LineChart,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
@@ -570,6 +570,7 @@ export function ProductAnalyticsPage() {
           <label>
             Артикул / код
             <input
+              placeholder="Коды или артикулы через пробел или запятую"
               value={article}
               onChange={(e) => setArticle(e.target.value)}
             />
@@ -1002,7 +1003,7 @@ export function ProductAnalyticsPage() {
                   </button>
                 </div>
               )}
-              <ResponsiveContainer width="100%" height={330}>
+              <SwitchableChart width="100%" height={330}>
                 <LineChart data={detail?.points || []}>
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="period" tickFormatter={date} />
@@ -1023,7 +1024,7 @@ export function ProductAnalyticsPage() {
                     stroke="#9b6cff"
                   />
                 </LineChart>
-              </ResponsiveContainer>
+              </SwitchableChart>
             </div>
           </section>
         </>

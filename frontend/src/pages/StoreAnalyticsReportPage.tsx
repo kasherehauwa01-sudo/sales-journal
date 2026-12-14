@@ -1,10 +1,11 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import { FolderFilter } from "../components/FolderFilter";
 import { BrandFilter } from "../components/BrandFilter";
 import { CategoryTreeFilter } from "../components/CategoryTreeFilter";
 import {ReportActions,ReportEmpty} from '../components/ReportActions';
 import {useExplicitReport,reportJson,reportDownload} from '../hooks/useExplicitReport';
 import {useMemo,useState} from 'react';
-import {Bar,BarChart,CartesianGrid,Legend,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
+import {Bar,BarChart,CartesianGrid,Legend,Line,LineChart,Tooltip,XAxis,YAxis} from 'recharts';
 import {api,query} from '../api/client';
 import {MultiSelect} from '../components/MultiSelect';
 import {SaleDrawer} from '../components/SaleDrawer';
@@ -275,7 +276,7 @@ export function StoreAnalyticsReportPage() {
                   </div>
                 </div>
                 <div className="store-chart">
-                  <ResponsiveContainer
+                  <SwitchableChart
                     width="100%"
                     height={360}
                   >
@@ -306,7 +307,7 @@ export function StoreAnalyticsReportPage() {
                       />}
                       {showYear && <Bar isAnimationActive={false} dataKey="year" name="Прошлый год" fill="#10a877" />}
                     </BarChart>
-                  </ResponsiveContainer>
+                  </SwitchableChart>
                 </div>
               </section>
               <section className="panel table-panel">
@@ -430,7 +431,7 @@ export function StoreAnalyticsReportPage() {
                     </div>
                   </div>
                 </div>
-                <ResponsiveContainer width="100%" height={280}>
+                <SwitchableChart width="100%" height={280}>
                   <LineChart
                     data={dynamics?.points || []}
                     margin={{ left: 32, right: 16 }}
@@ -452,7 +453,7 @@ export function StoreAnalyticsReportPage() {
                       strokeWidth={3}
                     />
                   </LineChart>
-                </ResponsiveContainer>
+                </SwitchableChart>
               </section>
               <h3>Продажи магазина</h3>
               <div className="table-wrap">

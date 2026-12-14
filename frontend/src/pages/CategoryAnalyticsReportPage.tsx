@@ -1,3 +1,4 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import { FolderFilter } from "../components/FolderFilter";
 import {CategoryTreeFilter} from "../components/CategoryTreeFilter";
 import { BrandFilter } from "../components/BrandFilter";
@@ -412,7 +413,7 @@ export function CategoryAnalyticsReportPage() {
               зависимости от одной категории повышает риск, а увеличение доли
               перспективной группы показывает изменение спроса.
             </Memo>
-            <ResponsiveContainer width="100%" height={340}>
+            <SwitchableChart width="100%" height={340}>
               <PieChart>
                 <Pie
                   isAnimationActive={false}
@@ -431,7 +432,7 @@ export function CategoryAnalyticsReportPage() {
                 </Pie>
                 <Tooltip formatter={(value) => money(Number(value))} />
               </PieChart>
-            </ResponsiveContainer>
+            </SwitchableChart>
           </section>
           <section className="panel chart category-revenue-chart">
             <div className="section-title">
@@ -479,7 +480,7 @@ export function CategoryAnalyticsReportPage() {
                   height: 400,
                 }}
               >
-                <ResponsiveContainer width="100%" height="100%">
+                <SwitchableChart width="100%" height="100%">
                   <BarChart
                     data={compared}
                     margin={{ left: 20, right: 20, bottom: 80 }}
@@ -518,7 +519,7 @@ export function CategoryAnalyticsReportPage() {
                       fill="#9b6cff"
                     />
                   </BarChart>
-                </ResponsiveContainer>
+                </SwitchableChart>
               </div>
             </div>
           </section>
@@ -751,7 +752,7 @@ export function CategoryAnalyticsReportPage() {
                         Провалы помогают найти дни или недели потери спроса, а
                         длительный рост отличить от разовой крупной продажи.
                       </Memo>
-                      <ResponsiveContainer width="100%" height={300}>
+                      <SwitchableChart width="100%" height={300}>
                         <LineChart data={detail.points}>
                           <CartesianGrid strokeDasharray="3 3" />
                           <XAxis dataKey="period" tickFormatter={date} />
@@ -767,7 +768,7 @@ export function CategoryAnalyticsReportPage() {
                             strokeWidth={3}
                           />
                         </LineChart>
-                      </ResponsiveContainer>
+                      </SwitchableChart>
                     </section>
                     <h3>ТОП товаров категории</h3>
                     <Memo title="Товары внутри категории">

@@ -29,7 +29,7 @@ class ReportRoute(APIRoute):
     async def handle(self, scope, receive, send):
         guarded = self.name in {
             "search_products", "summary", "products", "dynamics", "departments",
-            "managers", "details", "export", "overview", "checks", "clients",
+            "managers", "details", "receipts", "export", "overview", "checks", "clients",
             "discounts", "promotions",
         }
         if not guarded:
