@@ -1,4 +1,5 @@
 from app.services.report_folders import FolderRequest, folder_item_condition, resolve_folders
+from app.services.product_search import product_search_condition, identifier_tokens
 from datetime import date,timedelta
 from io import BytesIO
 from fastapi import APIRouter,Depends,HTTPException,Query,Response
@@ -25,7 +26,7 @@ class ReportRequest(FolderRequest):
  date_from:date;date_to:date;brands:list[str]=Field(default_factory=list);manager: str | list[str] | None=None;buyer_type: str | list[str] | None=None;departments:list[str]=Field(default_factory=list);products:list[ProductRef]=Field(default_factory=list);compare:bool=False;comparison_mode:str=Field("previous_period",pattern="^(previous_period|previous_year)$")
 class DetailRequest(ReportRequest):product:ProductRef
 class SetIn(BaseModel):name:str=Field(min_length=1,max_length=255);products:list[ProductRef]
-class CatalogSearch(BaseModel):filters:dict[str,list[str]]=Field(default_factory=dict);search:str="";page:int=Field(1,ge=1);page_size:int=Field(50,ge=1,le=500)
+class CatalogSearch(BaseModel):identifiers:str="";filters:dict[str,list[str]]=Field(default_factory=dict);search:str="";page:int=Field(1,ge=1);page_size:int=Field(50,ge=1,le=500)
 
 def _product_condition(products):
     # One pass and one normalized identity per selected product. Preserve the
@@ -74,7 +75,7 @@ async def _conditions(data:ReportRequest,start=None,end=None):
 async def search_products(search:str="",page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),db:AsyncSession=Depends(get_report_db)):
  base=select(SaleItem.article,SaleItem.code,SaleItem.name).group_by(SaleItem.article,SaleItem.code,SaleItem.name)
  if search.strip():
-  value=f"%{search.strip()}%";base=base.where(or_(SaleItem.article.ilike(value),SaleItem.code.ilike(value),SaleItem.name.ilike(value)))
+  base=base.where(product_search_condition(search))
  total=await db.scalar(select(func.count()).select_from(base.subquery())) or 0
  rows=(await db.execute(base.order_by(SaleItem.name).offset((page-1)*page_size).limit(page_size))).all()
  return {"items":[{"key":_product_key(*row),"article":row[0],"code":row[1],"name":row[2]} for row in rows],"total":total,"page":page,"page_size":page_size,"pages":max(1,(total+page_size-1)//page_size)}
@@ -150,6 +151,15 @@ async def managers(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):
   manager=mapping.get(_norm(client),"Нет менеджера");item=totals.setdefault(manager,{"manager":manager,"revenue":0.0,"units":0.0,"checks":0,"clients":0});item["revenue"]+=float(revenue or 0);item["units"]+=float(units or 0);item["checks"]+=checks;item["clients"]+=1 if client else 0
  return sorted(totals.values(),key=lambda x:-x["revenue"])
 
+@router.post("/receipts")
+async def receipts(data:ReportRequest,page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),db:AsyncSession=Depends(get_report_db)):
+ conditions=await _conditions(data)
+ matching=select(SaleItem.sale_id).join(Sale,Sale.id==SaleItem.sale_id).where(*conditions).distinct()
+ base=select(Sale.id,Sale.sale_date,Sale.document_number,Sale.client,Sale.department,Sale.total_amount).where(Sale.id.in_(matching))
+ total=await db.scalar(select(func.count()).select_from(base.subquery())) or 0
+ rows=(await db.execute(base.order_by(Sale.sale_date.desc(),Sale.id.desc()).offset((page-1)*page_size).limit(page_size))).all()
+ return {"items":[dict(row._mapping) for row in rows],"total":total,"page":page,"pages":max(1,(total+page_size-1)//page_size)}
+
 @router.post("/details")
 async def details(data:DetailRequest,page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),db:AsyncSession=Depends(get_report_db),full:bool=False):
  scoped=ReportRequest(**data.model_dump(exclude={"product","products"}),products=[data.product]);c=await _conditions(scoped);q=select(Sale.id,Sale.sale_date,Sale.document_number,Sale.client,Sale.department,SaleItem.quantity,(SaleItem.quantity*SaleItem.actual_price).label("amount"),SaleItem.actual_price,((SaleItem.base_price-SaleItem.actual_price)/func.nullif(SaleItem.base_price,0)*100).label("discount")).join(Sale,Sale.id==SaleItem.sale_id).where(*c).order_by(Sale.sale_date.desc());total=await db.scalar(select(func.count()).select_from(q.subquery())) or 0;rows=(await db.execute(q if full else q.offset((page-1)*page_size).limit(page_size))).all()
@@ -201,7 +211,40 @@ async def catalog_filter_options(filter_key:str,search:str="",page:int=Query(1,g
 
 @router.post("/catalog/products/search")
 async def catalog_products_search(data:CatalogSearch):
- try:return await search_catalog_products(filters=data.filters,search=data.search,page=data.page,page_size=data.page_size)
+ try:
+  tokens=identifier_tokens(data.identifiers)
+  if not tokens:return await search_catalog_products(filters=data.filters,search=data.search,page=data.page,page_size=data.page_size)
+  from app.services.vrcatalog import _source
+  found={}
+  for token in tokens:
+   source_page=1
+   received=0
+   while True:
+    payload=await search_catalog_products(filters=data.filters,search=token,page=source_page,page_size=500)
+    items=_source(payload)
+    for item in items:
+     code=str(item.get("code") or item.get("product_code") or "").strip()
+     article=str(item.get("article") or item.get("sku") or "").strip()
+     name=str(item.get("name") or item.get("title") or "")
+     if token not in code.lower() and token not in article.lower():continue
+     if data.search.strip() and data.search.strip().lower() not in f"{code} {article} {name}".lower():continue
+     found[_product_key(article,code,name)]=item
+    received+=len(items)
+    meta=payload if isinstance(payload,dict) else {}
+    meta=meta.get("pagination") or (meta.get("data") if isinstance(meta.get("data"),dict) else meta)
+    meta=meta.get("pagination") or meta
+    pages=meta.get("pages",meta.get("total_pages"))
+    total=meta.get("total")
+    if not items:break
+    if pages is not None:
+     if source_page>=int(pages):break
+    elif total is not None:
+     if received>=int(total):break
+    elif len(items)<int(meta.get("page_size") or 500):break
+    source_page+=1
+  items=sorted(found.values(),key=lambda item:str(item.get("name") or item.get("title") or ""))
+  total=len(items);offset=(data.page-1)*data.page_size
+  return {"items":items[offset:offset+data.page_size],"total":total,"page":data.page,"pages":max(1,(total+data.page_size-1)//data.page_size)}
  except VrCatalogError as exc:raise HTTPException(502,str(exc)) from exc
 
 def _sheet(book,title,headers,rows):

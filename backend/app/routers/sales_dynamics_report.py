@@ -1,4 +1,5 @@
 from app.services.report_folders import FolderPairs, FolderRequest, folder_selection, resolve_folders
+from app.services.product_search import identifier_condition, identifier_tokens
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Annotated
@@ -63,18 +64,27 @@ def _sales_rows(
     department: str | list[str] | None,
     clients: list[str] | None,
     client: str | None = None,
-    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None):
+    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None, article: str | None = None):
     """Сначала агрегирует позиции только для отфильтрованных продаж, сохраняя одну строку на чек."""
     return (
         select(
             Sale.id,
             Sale.sale_date,
-            report_sale_amount(brands, categories, folders=folders).label("total_amount"),
+            (
+                func.coalesce(func.sum(SaleItem.quantity * SaleItem.actual_price), 0)
+                if identifier_tokens(article)
+                else report_sale_amount(brands, categories, folders=folders)
+            ).label("total_amount"),
             func.coalesce(func.sum(SaleItem.quantity), 0).label("items_count"),
         )
         .outerjoin(SaleItem, SaleItem.sale_id == Sale.id)
-        .where(*_conditions(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {})), report_item_condition(brands, categories, folders=folders))
-        .group_by(Sale.id, Sale.sale_date, report_sale_amount(brands, categories, folders=folders))
+        .where(*_conditions(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {})), report_item_condition(brands, categories, folders=folders), identifier_condition(article))
+        .group_by(
+            Sale.id, Sale.sale_date,
+            *([] if identifier_tokens(article) else [
+                report_sale_amount(brands, categories, folders=folders)
+            ]),
+        )
         .subquery()
     )
 
@@ -86,8 +96,8 @@ async def _metrics(
     department: str | list[str] | None,
     clients: list[str] | None,
     client: str | None = None,
-    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None):
-    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}))
+    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None, article: str | None = None):
+    sales = _sales_rows(start, end, department, clients, client, brands, categories, folders, article)
     row = (
         await db.execute(
             select(
@@ -109,8 +119,8 @@ async def _chart(
     clients: list[str] | None,
     client: str | None = None,
     all_groupings: bool = False,
-    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None):
-    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}))
+    brands: list[str] | None = None, categories: list[str] | None = None, folders: FolderPairs = None, article: str | None = None):
+    sales = _sales_rows(start, end, department, clients, client, brands, categories, folders, article)
     bucket = func.date_trunc(
         "day" if all_groupings else group_by, sales.c.sale_date
     ).label("period")
@@ -191,7 +201,7 @@ async def report(
         clients = sorted(chosen if allowed is None else chosen & allowed)
     current = await _metrics(
         db, effective_from, effective_to, department_scope, clients, client,
-        **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}),
+        **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}), **({"article": article} if article else {}),
     )
     current_points = await _chart(
         db,
@@ -202,7 +212,7 @@ async def report(
         clients,
         client,
         **({"all_groupings": True} if include_groupings else {}),
-     **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}))
+     **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}), **({"article": article} if article else {}))
     comparisons = {}
     for mode in (
         ("previous_period", "previous_year") if include_both else (comparison_mode,)
@@ -210,7 +220,7 @@ async def report(
         start, end = dynamics_comparison_period(
             effective_from, effective_to, mode, period_kind
         )
-        previous = await _metrics(db, start, end, department_scope, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}))
+        previous = await _metrics(db, start, end, department_scope, clients, client, **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}), **({"article": article} if article else {}))
         previous_points = await _chart(
             db,
             start,
@@ -220,7 +230,7 @@ async def report(
             clients,
             client,
             **({"all_groupings": True} if include_groupings else {}),
-         **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}))
+         **({"brands": brands} if brands else {}), **({"folders": folders} if folders is not None else {}), **({"categories": categories} if categories else {}), **({"article": article} if article else {}))
         comparisons[mode] = {
             "period": {"start": start, "end": end},
             "metrics": {
