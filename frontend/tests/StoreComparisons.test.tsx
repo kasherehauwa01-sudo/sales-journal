@@ -2,7 +2,7 @@ import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import {StoreAnalyticsReportPage} from '../src/pages/StoreAnalyticsReportPage';
 import {SalesDynamicsReportPage} from '../src/pages/SalesDynamicsReportPage';
-vi.mock('recharts',()=>{const Box=({children}:any)=><div>{children}</div>;return {ResponsiveContainer:Box,BarChart:({children,data,layout}:any)=><div data-testid="bars" data-layout={layout} data-values={JSON.stringify(data)}>{children}</div>,Bar:({name}:any)=><span data-testid="bar">{name}</span>,LineChart:Box,Line:()=>null,CartesianGrid:()=>null,Legend:()=>null,Tooltip:()=>null,XAxis:()=>null,YAxis:()=>null};});
+vi.mock('recharts',()=>{const Box=({children}:any)=><div>{children}</div>;return {PieChart:()=>null,Pie:()=>null,ResponsiveContainer:Box,BarChart:({children,data,layout}:any)=><div data-testid="bars" data-layout={layout} data-values={JSON.stringify(data)}>{children}</div>,Bar:({name}:any)=><span data-testid="bar">{name}</span>,LineChart:Box,Line:()=>null,CartesianGrid:()=>null,Legend:()=>null,Tooltip:()=>null,XAxis:()=>null,YAxis:()=>null};});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 it('preloads both store comparisons and changes vertical bars and cards locally',async()=>{
  const period={start:'2026-09-01',end:'2026-09-30'};

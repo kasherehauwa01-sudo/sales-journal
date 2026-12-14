@@ -1,3 +1,4 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import { PdfExportButton, usePdfData } from "../components/PdfExportButton";
 import { assertSameSnapshot, assertVisibleRows, assertComplete } from "../services/reportPdf";
 import {ProductPhoto} from "../components/ProductPhoto";
@@ -5,7 +6,7 @@ import {CatalogValueSelect} from "../components/CatalogValueSelect";
 import {ReportActions,ReportEmpty} from '../components/ReportActions';
 import {useExplicitReport,reportJson,reportDownload} from '../hooks/useExplicitReport';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {Bar,BarChart,CartesianGrid,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
+import {Bar,BarChart,CartesianGrid,Tooltip,XAxis,YAxis} from 'recharts';
 import {MultiSelect} from '../components/MultiSelect';import {Empty,Loading} from '../components/States';import {useApi} from '../hooks/useApi';import {date,money,number,percent} from '../utils/format';
 type Row={catalog_manager?:string|null;image_url?:string|null;key:string;name:string;code?:string;article?:string;category:string;brand:string;manufacturer:string;reasons:string[];stop_factors:string[];status:string;revenue:number;units:number;checks:number;average_price:number;units_30:number;units_previous_30:number;units_60_90:number;units_change_percent?:number;category_change_percent?:number;category_deviation_pp?:number;stock?:number;aviatorov_stock?:number|null;stock_months?:number;stock_value?:number;days_without_sales?:number;last_sale?:string;monthly_units:number;seasonality?:{status:string;priority:number;index:number|null;confidence:number;start_month?:number;peak_month?:number;end_month?:number;action:string;reason:string;period:string}};
 type Report={items:Row[];total:number;table_limit:number;summary:{candidates:number;stale:number;excess:number;decline:number};catalog_available:boolean;seasonality?:{history_scope?:string;as_of:string;years:number[];ready:boolean;last_success?:string;scope:string};limitations:string[]};
@@ -501,7 +502,7 @@ export function PromotionCandidatesPage() {
               <p>{selected.seasonality?.reason||"Готовые актуальные показатели сезонности отсутствуют."}</p>
               <p className="muted">Это сезонность наблюдаемых продаж, а не доказанный спрос. Уверенность — оценка воспроизводимости, не вероятность. Исторические остатки неизвестны.</p>
               <h3>Динамика количества</h3>
-              <ResponsiveContainer width="100%" height={280}>
+              <SwitchableChart width="100%" height={280}>
                 <BarChart
                   data={[
                     { period: "60–90 дней", units: selected.units_60_90 },
@@ -518,7 +519,7 @@ export function PromotionCandidatesPage() {
                   <Tooltip />
                   <Bar isAnimationActive={false} dataKey="units" fill="#2878ff" />
                 </BarChart>
-              </ResponsiveContainer>
+              </SwitchableChart>
             </div>
           </section>
         </>

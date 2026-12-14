@@ -1,3 +1,4 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import { PdfExportButton } from "../components/PdfExportButton";
 import { BrandFilter } from "../components/BrandFilter";
 import { MultiSelect } from "../components/MultiSelect";
@@ -5,7 +6,7 @@ import {SalesClientSelect} from "../components/SalesClientSelect";
 import {ReportActions,ReportEmpty} from '../components/ReportActions';
 import {useExplicitReport,reportJson,reportDownload} from '../hooks/useExplicitReport';
 import {useMemo,useState} from 'react';
-import {CartesianGrid,Legend,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
+import {CartesianGrid,Legend,Line,LineChart,Tooltip,XAxis,YAxis} from 'recharts';
 import {query} from '../api/client';
 import {Empty,Loading} from '../components/States';
 import {useApi} from '../hooks/useApi';
@@ -43,7 +44,9 @@ export function SalesDynamicsReportPage() {
   const { data: buyerTypes } = useApi<string[]>(
     "/integrations/clients-vr/buyer-types",
   );
+  const [article, setArticle] = useState("");
   const params = {
+    article,
     date_from: dateFrom,
     date_to: dateTo,
     period_kind: periodKind,
@@ -134,6 +137,7 @@ export function SalesDynamicsReportPage() {
             Подразделение
             <MultiSelect options={filters?.departments || []} value={departments} onChange={setDepartments} placeholder="Все подразделения" searchable showActions />
           </label>
+          <label>Код / артикул<input value={article} onChange={event=>setArticle(event.target.value)} placeholder="Несколько кодов или артикулов через пробел или запятую" /></label>
           <BrandFilter value={brands} onChange={setBrands} />
           <label>
             Менеджер
@@ -228,7 +232,7 @@ export function SalesDynamicsReportPage() {
               </div>
             </div>
             {chartData.length ? (
-              <ResponsiveContainer width="100%" height={340}>
+              <SwitchableChart width="100%" height={340}>
                 <LineChart
                   data={chartData}
                   margin={{ left: 32, right: 16, top: 8, bottom: 8 }}
@@ -261,7 +265,7 @@ export function SalesDynamicsReportPage() {
                   />)}
                   {showYear&&<Line isAnimationActive={false} type="monotone" dataKey="yearValue" name="Прошлый год" stroke="#10a087" strokeDasharray="3 3" strokeWidth={2}/>}
                 </LineChart>
-              </ResponsiveContainer>
+              </SwitchableChart>
             ) : (
               <Empty text="За выбранный период продажи не найдены" />
             )}

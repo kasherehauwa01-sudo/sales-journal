@@ -1,3 +1,4 @@
+from app.services.product_search import identifier_condition, identifier_tokens
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Annotated
@@ -62,17 +63,17 @@ def _sales_rows(
     department: str | list[str] | None,
     clients: list[str] | None,
     client: str | None = None,
-    brands: list[str] | None = None):
+    brands: list[str] | None = None, article: str | None = None):
     """Сначала агрегирует позиции только для отфильтрованных продаж, сохраняя одну строку на чек."""
     return (
         select(
             Sale.id,
             Sale.sale_date,
-            report_sale_amount(brands).label("total_amount"),
+            (func.coalesce(func.sum(SaleItem.quantity * SaleItem.actual_price), 0) if identifier_tokens(article) else report_sale_amount(brands)).label("total_amount"),
             func.coalesce(func.sum(SaleItem.quantity), 0).label("items_count"),
         )
         .outerjoin(SaleItem, SaleItem.sale_id == Sale.id)
-        .where(*_conditions(start, end, department, clients, client, **({"brands": brands} if brands else {})), brand_item_condition(brands))
+        .where(*_conditions(start, end, department, clients, client, **({"brands": brands} if brands else {})), brand_item_condition(brands), identifier_condition(article))
         .group_by(Sale.id, Sale.sale_date, report_sale_amount(brands))
         .subquery()
     )
@@ -85,8 +86,8 @@ async def _metrics(
     department: str | list[str] | None,
     clients: list[str] | None,
     client: str | None = None,
-    brands: list[str] | None = None):
-    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}))
+    brands: list[str] | None = None, article: str | None = None):
+    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"article": article} if article else {}))
     row = (
         await db.execute(
             select(
@@ -108,8 +109,8 @@ async def _chart(
     clients: list[str] | None,
     client: str | None = None,
     all_groupings: bool = False,
-    brands: list[str] | None = None):
-    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}))
+    brands: list[str] | None = None, article: str | None = None):
+    sales = _sales_rows(start, end, department, clients, client, **({"brands": brands} if brands else {}), **({"article": article} if article else {}))
     bucket = func.date_trunc(
         "day" if all_groupings else group_by, sales.c.sale_date
     ).label("period")
@@ -164,6 +165,7 @@ async def report(
     ] = None,
     brands: Annotated[list[str] | None, Query()] = None,
     departments: Annotated[list[str] | None, Query()] = None,
+    article: str | None = None,
 ):
     # Legacy singular department remains supported for existing callers.
     department_scope = departments if departments is not None else department
@@ -190,7 +192,7 @@ async def report(
         clients = sorted(chosen if allowed is None else chosen & allowed)
     current = await _metrics(
         db, effective_from, effective_to, department_scope, clients, client,
-        **({"brands": brands} if brands else {}),
+        **({"brands": brands} if brands else {}), **({"article": article} if article else {}),
     )
     current_points = await _chart(
         db,
@@ -201,7 +203,7 @@ async def report(
         clients,
         client,
         **({"all_groupings": True} if include_groupings else {}),
-     **({"brands": brands} if brands else {}))
+     **({"brands": brands} if brands else {}), **({"article": article} if article else {}))
     comparisons = {}
     for mode in (
         ("previous_period", "previous_year") if include_both else (comparison_mode,)
@@ -209,7 +211,7 @@ async def report(
         start, end = dynamics_comparison_period(
             effective_from, effective_to, mode, period_kind
         )
-        previous = await _metrics(db, start, end, department_scope, clients, client, **({"brands": brands} if brands else {}))
+        previous = await _metrics(db, start, end, department_scope, clients, client, **({"brands": brands} if brands else {}), **({"article": article} if article else {}))
         previous_points = await _chart(
             db,
             start,
@@ -219,7 +221,7 @@ async def report(
             clients,
             client,
             **({"all_groupings": True} if include_groupings else {}),
-         **({"brands": brands} if brands else {}))
+         **({"brands": brands} if brands else {}), **({"article": article} if article else {}))
         comparisons[mode] = {
             "period": {"start": start, "end": end},
             "metrics": {

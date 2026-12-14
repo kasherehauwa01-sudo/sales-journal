@@ -1,3 +1,4 @@
+import { SwitchableChart } from "../components/SwitchableChart";
 import { PdfExportButton, usePdfData } from "../components/PdfExportButton";
 import { assertSameSnapshot, assertVisibleRows } from "../services/reportPdf";
 import { useMemo, useState } from "react";
@@ -6,7 +7,6 @@ import {
   Legend,
   Line,
   LineChart,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
@@ -440,7 +440,7 @@ export function SeasonalityReportPage() {
                       </div>
                     </div>
                     <h3>Исторический и актуальный сезонные индексы</h3>
-                    <ResponsiveContainer width="100%" height={260}>
+                    <SwitchableChart width="100%" height={260}>
                       <LineChart
                         data={monthNames.map((month, index) => ({
                           month,
@@ -466,7 +466,7 @@ export function SeasonalityReportPage() {
                           connectNulls={false}
                         />
                       </LineChart>
-                    </ResponsiveContainer>
+                    </SwitchableChart>
                     <h3>Сравнение лет</h3>
                     <p className="seasonality-note">
                       До восьми лет одновременно; доступны все годы истории.
@@ -486,7 +486,7 @@ export function SeasonalityReportPage() {
                     {comparing ? (
                       <Loading />
                     ) : comparisonError ? null : (
-                      <ResponsiveContainer width="100%" height={320}>
+                      <SwitchableChart width="100%" height={320}>
                         <LineChart data={points}>
                           <CartesianGrid strokeDasharray="3 3" />
                           <XAxis dataKey="month" />
@@ -503,7 +503,7 @@ export function SeasonalityReportPage() {
                             />
                           ))}
                         </LineChart>
-                      </ResponsiveContainer>
+                      </SwitchableChart>
                     )}
                     <div className="table-wrap">
                       <table>
