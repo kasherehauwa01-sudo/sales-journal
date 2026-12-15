@@ -1,4 +1,6 @@
 from app.services.report_folders import FolderRequest, folder_item_condition, resolve_folders
+from typing import Literal
+from app.services.product_comparisons import comparison_modes, complete_points, align_comparisons
 from app.services.product_search import product_search_condition, identifier_tokens
 from datetime import date,timedelta
 from io import BytesIO
@@ -23,6 +25,7 @@ router=APIRouter(route_class=ReportRoute,prefix="/reports/product-sales",tags=["
 
 class ProductRef(BaseModel):article:str|None=None;code:str|None=None;name:str;image_url:str|None=None
 class ReportRequest(FolderRequest):
+ comparison_modes:list[Literal["previous_period","previous_year"]]=Field(default_factory=list)
  date_from:date;date_to:date;brands:list[str]=Field(default_factory=list);manager: str | list[str] | None=None;buyer_type: str | list[str] | None=None;departments:list[str]=Field(default_factory=list);products:list[ProductRef]=Field(default_factory=list);compare:bool=False;comparison_mode:str=Field("previous_period",pattern="^(previous_period|previous_year)$")
 class DetailRequest(ReportRequest):product:ProductRef
 class SetIn(BaseModel):name:str=Field(min_length=1,max_length=255);products:list[ProductRef]
@@ -112,7 +115,8 @@ async def _summary(data, db, start=None, end=None):
 
 @router.post("/summary")
 async def summary(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):
- previous_dates=comparison_period(data.date_from,data.date_to,data.comparison_mode) if data.compare else None
+ modes=comparison_modes(data)
+ previous_dates=comparison_period(data.date_from,data.date_to,modes[0]) if modes else None
  current=await _summary(data,db);previous=await _summary(data,db,*previous_dates) if previous_dates else None
  return {"current":current,"previous":previous,"changes":{key:{"absolute":current[key]-previous[key],"percent":_change(current[key],previous[key])} for key in current} if previous else None,"period":{"start":data.date_from,"end":data.date_to},"comparison_period":{"start":previous_dates[0],"end":previous_dates[1]} if previous_dates else None}
 
@@ -123,21 +127,50 @@ async def _products(data,db,start=None,end=None):
  return [{**dict(x._mapping),"key":_product_key(x.article,x.code,x.name),"units":float(x.units or 0),"revenue":float(x.revenue or 0),"average_price":float(x.average_price or 0),"discount_amount":float(x.discount_amount or 0),"average_discount":float(x.average_discount or 0),"revenue_share":float(x.revenue or 0)/total*100 if total else 0} for x in rows]
 @router.post("/products")
 async def products(data:ReportRequest,sort_by:str="revenue",sort_dir:str="desc",page:int=Query(1,ge=1),page_size:int=Query(100,ge=1,le=500),db:AsyncSession=Depends(get_report_db),full:bool=False):
- current=await _products(data,db);previous=await _products(data,db,*comparison_period(data.date_from,data.date_to,data.comparison_mode)) if data.compare else [];previous_by={x["key"]:x for x in previous}
+ current=await _products(data,db)
+ comparisons={mode:{x["key"]:x for x in await _products(data,db,*comparison_period(data.date_from,data.date_to,mode))} for mode in comparison_modes(data)}
  for item in current:
-  old=previous_by.get(item["key"],{});item["previous_revenue"]=old.get("revenue",0);item["previous_units"]=old.get("units",0);item["revenue_change_percent"]=_change(item["revenue"],item["previous_revenue"]);item["units_change_percent"]=_change(item["units"],item["previous_units"])
+  for mode,previous_by in comparisons.items():
+   old=previous_by.get(item["key"],{})
+   for metric in ("revenue","units","checks"):item[f"{mode}_{metric}"]=old.get(metric,0)
+  primary=next(iter(comparisons.values()),{})
+  old=primary.get(item["key"],{})
+  item["previous_revenue"]=old.get("revenue",0);item["previous_units"]=old.get("units",0);item["revenue_change_percent"]=_change(item["revenue"],item["previous_revenue"]);item["units_change_percent"]=_change(item["units"],item["previous_units"])
  allowed={"revenue","units","checks","clients","average_price","discount_amount","last_sale"};key=sort_by if sort_by in allowed else "revenue";current.sort(key=lambda x:(x[key] is not None,x[key]),reverse=sort_dir=="desc")
  start=(page-1)*page_size;return {"items":current if full else current[start:start+page_size],"total":len(current),"page":page,"pages":max(1,(len(current)+page_size-1)//page_size)}
 
+async def _dynamics_points(data, group_by, db, start, end):
+ c=await _conditions(data,start,end);period=func.date_trunc(group_by,Sale.sale_date).label("period")
+ q=select(period,func.sum(SaleItem.quantity*SaleItem.actual_price).label("revenue"),func.sum(SaleItem.quantity).label("units")).join(Sale,Sale.id==SaleItem.sale_id).where(*c).group_by(period).order_by(period)
+ rows=[{"period":x.period.date(),"revenue":float(x.revenue or 0),"units":float(x.units or 0)} for x in (await db.execute(q))]
+ return complete_points(rows,start,end,group_by)
+
 @router.post("/dynamics")
 async def dynamics(data:ReportRequest,group_by:str=Query("day",pattern="^(day|week|month)$"),db:AsyncSession=Depends(get_report_db)):
- c=await _conditions(data);period=func.date_trunc(group_by,Sale.sale_date).label("period");q=select(period,func.sum(SaleItem.quantity*SaleItem.actual_price).label("revenue"),func.sum(SaleItem.quantity).label("units")).join(Sale,Sale.id==SaleItem.sale_id).where(*c).group_by(period).order_by(period)
- return [{"period":x.period.date(),"revenue":float(x.revenue or 0),"units":float(x.units or 0)} for x in (await db.execute(q))]
+ current=await _dynamics_points(data,group_by,db,data.date_from,data.date_to)
+ comparisons={}
+ for mode in comparison_modes(data):
+  start,end=comparison_period(data.date_from,data.date_to,mode)
+  comparisons[mode]=await _dynamics_points(data,group_by,db,start,end)
+ return align_comparisons(current,comparisons)
+
+async def _departments(data,db):
+ c=await _conditions(data);q=select(Sale.department,func.sum(SaleItem.quantity*SaleItem.actual_price),func.sum(SaleItem.quantity),func.count(distinct(Sale.id)),func.count(distinct(Sale.client))).join(Sale,Sale.id==SaleItem.sale_id).where(*c).group_by(Sale.department).order_by(func.sum(SaleItem.quantity*SaleItem.actual_price).desc())
+ return [{"department":x[0],"revenue":float(x[1] or 0),"units":float(x[2] or 0),"checks":x[3],"clients":x[4]} for x in (await db.execute(q))]
 
 @router.post("/departments")
 async def departments(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):
- c=await _conditions(data);q=select(Sale.department,func.sum(SaleItem.quantity*SaleItem.actual_price),func.sum(SaleItem.quantity),func.count(distinct(Sale.id)),func.count(distinct(Sale.client))).join(Sale,Sale.id==SaleItem.sale_id).where(*c).group_by(Sale.department).order_by(func.sum(SaleItem.quantity*SaleItem.actual_price).desc())
- return [{"department":x[0],"revenue":float(x[1] or 0),"units":float(x[2] or 0),"checks":x[3],"clients":x[4]} for x in (await db.execute(q))]
+ current=await _departments(data,db)
+ by_department={row["department"]:row for row in current}
+ for mode in comparison_modes(data):
+  start,end=comparison_period(data.date_from,data.date_to,mode)
+  previous=await _departments(data.model_copy(update={"date_from":start,"date_to":end}),db)
+  for old in previous:
+   row=by_department.setdefault(old["department"],{"department":old["department"],"revenue":0,"units":0,"checks":0,"clients":0})
+   row[f"{mode}_revenue"]=old["revenue"]
+ for row in by_department.values():
+  for mode in comparison_modes(data):row.setdefault(f"{mode}_revenue",0)
+ return list(by_department.values())
 
 @router.post("/managers")
 async def managers(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):

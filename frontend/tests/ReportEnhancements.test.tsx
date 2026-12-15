@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Bar, BarChart, Line, LineChart, Tooltip, XAxis } from 'recharts';
 import { SwitchableChart } from '../src/components/SwitchableChart';
@@ -36,16 +36,37 @@ it('switches a line comparison to bars and back',()=>{
   expect(screen.getByTestId('line').textContent).toBe('current');
 });
 
-it('paginates receipt list using the same report selection',async()=>{
+it('shows twenty receipts, loads all pages in a dialog and opens the sale card',async()=>{
   const filters={products:[{code:'001',name:'Product'}],date_from:'2026-09-01',date_to:'2026-09-30'};
-  const fetch=vi.fn(async(url:string,_init?:RequestInit)=>new Response(JSON.stringify({total:51,pages:2,page:url.includes('page=2')?2:1,items:[{id:url.includes('page=2')?2:1,sale_date:'2026-09-01',document_number:url.includes('page=2')?'Second receipt':'First receipt',client:'Buyer',department:'Shop',total_amount:100}]})));
+  const rows=Array.from({length:201},(_,i)=>({id:i+1,sale_date:'2026-09-01',document_number:'Receipt '+(i+1),client:'Buyer',department:'Shop',total_amount:100}));
+  const fetch=vi.fn(async(url:string,_init?:RequestInit)=>{
+    if(url.endsWith('/sales/201'))return new Response(JSON.stringify({...rows[200],items:[{id:1,name:'Selected product',quantity:'1',actual_price:'100'}],total_amount:'100',social:false}));
+    const params=new URL(url,'http://test').searchParams;
+    const size=Number(params.get('page_size')),page=Number(params.get('page')||1);
+    return new Response(JSON.stringify({total:201,pages:Math.ceil(201/size),page,items:rows.slice((page-1)*size,page*size)}));
+  });
   vi.stubGlobal('fetch',fetch);
-  render(<ProductReceipts filters={filters} close={()=>{}}/>);
-  await screen.findByText('First receipt');
-  fireEvent.click(screen.getByRole('button',{name:'Далее'}));
-  await screen.findByText('Second receipt');
-  expect(screen.queryByText('First receipt')).toBeNull();
-  expect(screen.getByRole('button',{name:'Далее'}).hasAttribute('disabled')).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(2);
-  for(const call of fetch.mock.calls) expect(JSON.parse(call[1]!.body as string)).toEqual(filters);
+  render(<ProductReceipts filters={filters}/>);
+  await screen.findByText('Receipt 20');
+  expect(screen.queryByText('Receipt 21')).toBeNull();
+  expect(screen.getAllByRole('row')).toHaveLength(21);
+  fireEvent.click(screen.getByRole('button',{name:'Показать все'}));
+  const dialog=await screen.findByRole('dialog',{name:'Все чеки с выбранными товарами'});
+  const last=await within(dialog).findByRole('button',{name:'Receipt 201'});
+  expect(within(dialog).getAllByRole('row')).toHaveLength(202);
+  fireEvent.click(last);
+  expect(await screen.findByText('Selected product')).toBeTruthy();
+  const card=screen.getByRole('dialog',{name:'Карточка продажи'});
+  fireEvent.click(within(card).getByRole('button',{name:'Закрыть'}));
+  expect(await screen.findByRole('dialog',{name:'Все чеки с выбранными товарами'})).toBeTruthy();
+  const calls=fetch.mock.calls.filter(([url])=>url.includes('/receipts'));
+  expect(calls).toHaveLength(3);
+  for(const call of calls)expect(JSON.parse(call[1]!.body as string)).toEqual(filters);
+});
+
+it('does not offer show all for twenty or fewer receipts',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({total:0,pages:1,page:1,items:[]}))));
+  render(<ProductReceipts filters={{}}/>);
+  await screen.findByText('0');
+  expect(screen.queryByRole('button',{name:'Показать все'})).toBeNull();
 });

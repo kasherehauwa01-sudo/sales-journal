@@ -211,6 +211,7 @@ function fixture(path: string): unknown {
   if (route === "/reports/product-sales/summary")
     return { current: { ...product, items_per_check: 5 } };
   if (route === "/reports/product-sales/products") return { items: [product] };
+  if (route === "/reports/product-sales/receipts") return {items:[],total:0,page:1,pages:1};
   if (route === "/reports/product-sales/details") return { items: [] };
   return [];
 }
@@ -769,4 +770,36 @@ it('closing a pending category holds admission and caches the late response',asy
  expect(screen.queryByRole('dialog')).toBeNull();expect(screen.queryByText('ТОП товаров категории')).toBeNull();
  fireEvent.click(screen.getByText('Категория1',{selector:'b'}));await screen.findByText('ТОП товаров категории');
  expect(fetchMock.mock.calls.filter(([u])=>String(u).includes('/details?'))).toHaveLength(1);
+});
+
+it("product sales accepts both comparisons and sends the same selection to every chart", async () => {
+  render(<ProductSalesReportPage />);
+  await prepare("Товары");
+  const previous = screen.getByRole("checkbox", { name: "Сравнить с предыдущим периодом" });
+  const year = screen.getByRole("checkbox", { name: "Сравнить с прошлым годом" });
+  fireEvent.click(year);
+  fireEvent.click(previous);
+  expect((previous as HTMLInputElement).checked).toBe(true);
+  expect((year as HTMLInputElement).checked).toBe(true);
+  expect(heavy).not.toHaveBeenCalled();
+  fireEvent.click(build());
+  await finish(5);
+  for (const [, init] of heavy.mock.calls) {
+    expect(JSON.parse(init.body)).toMatchObject({
+      compare: true,
+      comparison_mode: "previous_period",
+      comparison_modes: ["previous_period", "previous_year"],
+    });
+  }
+  expect(screen.queryByRole("button", { name: "Показать чеки" })).toBeNull();
+  const chart = screen.getByRole("heading", { name: "Динамика продаж" }).closest("section")!;
+  expect(within(chart).getByRole("button", { name: "График" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(previous);
+  fireEvent.click(build());
+  await finish(10);
+  expect(JSON.parse(heavy.mock.calls[5][1].body)).toMatchObject({
+    compare: true,
+    comparison_mode: "previous_year",
+    comparison_modes: ["previous_year"],
+  });
 });
