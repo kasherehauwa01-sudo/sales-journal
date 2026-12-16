@@ -9,8 +9,8 @@ __all__ += ["CatalogSyncControl"]
 from .sales_source import SalesSourceState
 __all__ += ["SalesSourceState"]
 
-from .rfm import RfmSnapshot, RfmSnapshotClient, RfmSnapshotState
-__all__ += ["RfmSnapshot", "RfmSnapshotClient", "RfmSnapshotState"]
+from .rfm import RfmSnapshot, RfmSnapshotClient, RfmSnapshotState, RfmRefreshState
+__all__ += ["RfmSnapshot", "RfmSnapshotClient", "RfmSnapshotState", "RfmRefreshState"]
 from .analytics_signals import (AnalyticsSignalRun, AnalyticsSignalState, AnalyticsPurchaseDay,
     AnalyticsObservedPhone, AnalyticsClientEvaluation, AnalyticsSignal, AnalyticsSignalChange)
 __all__ += ["AnalyticsSignalRun", "AnalyticsSignalState", "AnalyticsPurchaseDay", "AnalyticsObservedPhone",

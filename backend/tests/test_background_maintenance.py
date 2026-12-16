@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
-from app.models import FtpConfig, ImportBatch, RfmSnapshot, Sale
+from app.models import FtpConfig, ImportBatch, RfmSnapshot, RfmRefreshState, Sale
 from app.services import (
     background_workers as workers,
     ftp_autoload as ftp,
@@ -92,7 +92,7 @@ def test_cancel_waits_for_thread_before_releasing_side_effect_ownership():
     asyncio.run(run())
 
 
-def test_refresh_interval_is_anchored_to_build_not_reset_by_every_import(monkeypatch):
+def test_last_build_interval_remains_a_secondary_refresh_limit(monkeypatch):
     now = datetime.now(timezone.utc)
     signature = {"revision": 2, "added_rows": 10, "upper_batch": 3}
     previous = SimpleNamespace(
@@ -221,6 +221,8 @@ def test_background_rfm_durable_coalescing_partial_import_restart_and_busy(monke
             async with sessions() as db:
                 snapshot = await db.get(RfmSnapshot, first["id"])
                 snapshot.calculated_at -= timedelta(seconds=301)
+                refresh = await db.get(RfmRefreshState, 1)
+                refresh.stable_since -= timedelta(seconds=301)
                 await db.commit()
             # Lose the process Event: persistent metadata still discovers dirty data.
             monkeypatch.setattr(rfm, "refresh_requested", asyncio.Event())
@@ -271,6 +273,11 @@ def test_rfm_late_source_update_cancellation_and_cross_connection_singleflight(
                 snapshot.calculated_at -= timedelta(seconds=301)
                 await changed(db)
                 await db.commit()
+            await rfm.refresh_tick(engine)
+            async with sessions() as db:
+                refresh = await db.get(RfmRefreshState, 1)
+                refresh.stable_since -= timedelta(seconds=301)
+                await db.commit()
             build = asyncio.create_task(
                 rfm.rebuild_snapshot(engine, background=True, as_of=END)
             )
@@ -319,6 +326,11 @@ def test_rfm_late_source_update_cancellation_and_cross_connection_singleflight(
                 await db.commit()
             entered.clear()
             release.clear()
+            await rfm.refresh_tick(engine)
+            async with sessions() as db:
+                refresh = await db.get(RfmRefreshState, 1)
+                refresh.stable_since -= timedelta(seconds=301)
+                await db.commit()
             build = asyncio.create_task(
                 rfm.rebuild_snapshot(engine, background=True, as_of=END)
             )

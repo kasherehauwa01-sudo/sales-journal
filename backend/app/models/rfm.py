@@ -1,7 +1,7 @@
 """Immutable RFM generations and one transactionally switched active pointer."""
 from datetime import date, datetime
 from decimal import Decimal
-from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
@@ -44,3 +44,13 @@ class RfmSnapshotState(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_rfm_singleton"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     active_snapshot_id: Mapped[str] = mapped_column(ForeignKey("rfm_snapshots.id", ondelete="RESTRICT"))
+
+
+class RfmRefreshState(Base):
+    """Durable debounce and post-publication cleanup intent; no source data."""
+    __tablename__ = "rfm_refresh_state"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_rfm_refresh_singleton"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    observed: Mapped[dict | None] = mapped_column(JSON)
+    stable_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleanup_pending: Mapped[bool] = mapped_column(Boolean, default=False)

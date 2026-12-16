@@ -6,12 +6,14 @@ import logging
 from datetime import date
 
 from app.database import engine, SessionLocal
-from app.services.rfm_snapshot import active_snapshot, metadata, rebuild_snapshot
+from app.services.rfm_snapshot import active_snapshot, metadata, rebuild_snapshot, cleanup_snapshots
 
 
 async def run(args):
     try:
-        if args.status:
+        if args.cleanup:
+            result = await cleanup_snapshots(engine)
+        elif args.status:
             async with SessionLocal() as db:
                 snapshot = await active_snapshot(db)
                 if snapshot is None:
@@ -29,6 +31,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--as-of", type=date.fromisoformat)
     group.add_argument("--status", action="store_true")
+    group.add_argument("--cleanup", action="store_true", help="Retry cleanup authorized by a successful publication")
     logging.basicConfig(level=logging.INFO)
     asyncio.run(run(parser.parse_args()))
 

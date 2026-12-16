@@ -18,6 +18,23 @@ import prepare_schema28_recovery as previous_recovery
 from test_schema27_recovery import IDS
 
 
+@pytest.fixture
+def schema29_backend(tmp_path):
+    """Historical updater pins a historical image, not the current schema30 code."""
+    checkout = tmp_path / "schema29"
+    checkout.mkdir()
+    archive = subprocess.check_output(
+        ["git", "archive", "03e4183", "backend"], cwd=ROOT
+    )
+    subprocess.run(["tar", "-x", "-C", str(checkout)], input=archive, check=True)
+    backend = checkout / "backend"
+    assert (
+        hashlib.sha256((backend / "start_backend.py").read_bytes()).hexdigest()
+        == gen.LAUNCHER_SHA256
+    )
+    return backend
+
+
 def source26():
     value = os.environ.get("SALES_SCHEMA29_SOURCE")
     if not value:
@@ -118,8 +135,9 @@ def release29(artifact29, updater):
     return root, project, active, original, run
 
 
-def test_source_pins_static_determinism_and_unchanged28(tmp_path):
+def test_source_pins_static_determinism_and_unchanged28(tmp_path, request):
     source = source26()
+    schema29_backend = request.getfixturevalue("schema29_backend")
     assert (
         hashlib.sha256(previous.adapt(source)).hexdigest()
         == gen.BASELINE28_UPDATE_SHA256
@@ -129,7 +147,7 @@ def test_source_pins_static_determinism_and_unchanged28(tmp_path):
         == "5ea6a71f65af29324fb53a1a110a5d4bc7e25745339364fce8973632c4383692"
     )
     assert (
-        hashlib.sha256((ROOT / "backend/start_backend.py").read_bytes()).hexdigest()
+        hashlib.sha256((schema29_backend / "start_backend.py").read_bytes()).hexdigest()
         == gen.LAUNCHER_SHA256
     )
     assert (
@@ -267,7 +285,9 @@ def test_tags_and_invalid_ids_refused_before_operations(release29, reference):
     assert r.returncode != 0 and not events
 
 
-def test_native_schema29_payload_preserves_notifications_and_never_fills(sales_pg):
+def test_native_schema29_payload_preserves_notifications_and_never_fills(
+    sales_pg, schema29_backend
+):
     import sqlalchemy as sa
     from uuid import uuid4
 
@@ -285,11 +305,12 @@ def test_native_schema29_payload_preserves_notifications_and_never_fills(sales_p
                 action,
                 expected,
                 guard or nonce,
-                str(ROOT / "backend/start_backend.py"),
+                str(schema29_backend / "start_backend.py"),
                 gen.LAUNCHER_SHA256,
                 gen.TARGET,
             ],
-            env=dict(os.environ),
+            env={**os.environ, "PYTHONPATH": str(schema29_backend)},
+            cwd=schema29_backend,
             capture_output=True,
             text=True,
             timeout=30,
@@ -363,7 +384,7 @@ def test_native_schema29_payload_preserves_notifications_and_never_fills(sales_p
 
 
 def test_native_previous_code_with_readonly_bridge29_starts_maintenance(
-    sales_pg, tmp_path
+    sales_pg, tmp_path, schema29_backend
 ):
     """Real previous CODE and PG16, not a claim about a production image."""
     import socket
@@ -384,7 +405,7 @@ def test_native_previous_code_with_readonly_bridge29_starts_maintenance(
     subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=archive, check=True)
     old = tmp_path / "backend"
     bridge = tmp_path / "bridge29.py"
-    bridge.write_bytes((ROOT / "backend/start_backend.py").read_bytes())
+    bridge.write_bytes((schema29_backend / "start_backend.py").read_bytes())
     bridge.chmod(0o444)
     assert hashlib.sha256(bridge.read_bytes()).hexdigest() == gen.LAUNCHER_SHA256
     env = dict(

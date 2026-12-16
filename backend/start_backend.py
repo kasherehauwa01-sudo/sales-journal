@@ -13,8 +13,8 @@ sys.path.insert(0, str(app_root))
 
 import sqlalchemy as sa
 
-SUPPORTED_REVISIONS = {'20261020_23', '20261022_24', '20261030_25', '20261109_26', '20261111_27', '20261112_28', '20261114_29'}
-DEFAULT_REVISION = '20261114_29'
+SUPPORTED_REVISIONS = {'20261020_23', '20261022_24', '20261030_25', '20261109_26', '20261111_27', '20261112_28', '20261114_29', '20261116_30'}
+DEFAULT_REVISION = '20261116_30'
 MIGRATION_SOURCES = {
     '20261022_24': {'20261020_23', '20261022_24'},
     '20261030_25': {'20261022_24', '20261030_25'},
@@ -22,6 +22,7 @@ MIGRATION_SOURCES = {
     '20261111_27': {'20261109_26', '20261111_27'},
     '20261112_28': {'20261111_27', '20261112_28'},
     '20261114_29': {'20261112_28', '20261114_29'},
+    '20261116_30': {'20261114_29', '20261116_30'},
 }
 SCHEMA_LOCK = 734190249
 
@@ -449,6 +450,24 @@ def check_sales_control_schema(conn,schema,inspector):
     if not valid:raise StartupBlocked('Revision28 sales index invalid/missing')
 
 
+def check_rfm_refresh_schema(conn, schema, inspector):
+    table = "rfm_refresh_state"
+    if table not in inspector.get_table_names(schema=schema):
+        raise StartupBlocked("Missing required table: " + table)
+    columns = {c["name"]: c for c in inspector.get_columns(table, schema=schema)}
+    for name, kind, nullable in [("id", "INTEGER", False), ("observed", "JSON", True),
+                                 ("stable_since", "TIMESTAMPWITHTIMEZONE", True),
+                                 ("cleanup_pending", "BOOLEAN", False)]:
+        found = columns.get(name)
+        if found is None or type_name(found["type"], conn.dialect) != kind or found["nullable"] != nullable:
+            raise StartupBlocked("RFM refresh column mismatch: " + name)
+    if inspector.get_pk_constraint(table, schema=schema)["constrained_columns"] != ["id"]:
+        raise StartupBlocked("RFM refresh primary key mismatch")
+    if not any(c["name"] == "ck_rfm_refresh_singleton" and c["sqltext"].replace(" ", "").strip("()") == "id=1"
+               for c in inspector.get_check_constraints(table, schema=schema)):
+        raise StartupBlocked("RFM refresh singleton constraint missing")
+
+
 def check_schema(engine, metadata, expected):
     if expected not in SUPPORTED_REVISIONS:
         raise StartupBlocked('Unreviewed expected revision')
@@ -472,10 +491,11 @@ def _check_schema(conn, metadata, expected):
         inspector = sa.inspect(conn)
         tables = set(inspector.get_table_names(schema=schema))
         for table in metadata.sorted_tables:
-            if expected != "20261114_29" and table.name.startswith("category_season_"):continue
-            if expected not in ('20261111_27','20261112_28','20261114_29') and table.name in IMPORT_HISTORY_CONTRACT:
+            if expected != "20261116_30" and table.name == "rfm_refresh_state":continue
+            if expected not in ("20261114_29", "20261116_30") and table.name.startswith("category_season_"):continue
+            if expected not in ('20261111_27','20261112_28','20261114_29','20261116_30') and table.name in IMPORT_HISTORY_CONTRACT:
                 continue
-            if expected not in ('20261112_28','20261114_29') and table.name in SALES_CONTROL_CONTRACT:continue
+            if expected not in ('20261112_28','20261114_29','20261116_30') and table.name in SALES_CONTROL_CONTRACT:continue
             if table.name not in tables:
                 raise StartupBlocked('Missing required table: '+table.name)
             actual = {c['name']: c for c in inspector.get_columns(table.name, schema=schema)}
@@ -507,17 +527,18 @@ def _check_schema(conn, metadata, expected):
                 if not any(x['constrained_columns'] == names and x['referred_table'] == target
                            and x['referred_columns'] == columns for x in actual_fks):
                     raise StartupBlocked('Foreign key mismatch: '+table.name)
-        if expected in ('20261030_25', '20261109_26', '20261111_27','20261112_28','20261114_29'):
+        if expected in ('20261030_25', '20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30'):
             check_churn_schema(conn, schema, inspector)
-        if expected in ('20261109_26', '20261111_27','20261112_28','20261114_29'):
-            check_import_control_schema(conn, schema, inspector, historical=expected in ('20261111_27','20261112_28','20261114_29'))
-        if expected in ('20261112_28','20261114_29'):check_sales_control_schema(conn,schema,inspector)
-        if expected=='20261114_29':check_category_season_schema(conn,schema,inspector)
+        if expected in ('20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30'):
+            check_import_control_schema(conn, schema, inspector, historical=expected in ('20261111_27','20261112_28','20261114_29','20261116_30'))
+        if expected in ('20261112_28','20261114_29','20261116_30'):check_sales_control_schema(conn,schema,inspector)
+        if expected in ('20261114_29','20261116_30'):check_category_season_schema(conn,schema,inspector)
+        if expected == '20261116_30':check_rfm_refresh_schema(conn,schema,inspector)
 
 
 def migrate(engine, target, metadata=None):
     if target not in MIGRATION_SOURCES:
-        raise StartupBlocked('Only reviewed migration targets 20261022_24, 20261030_25 20261109_26 20261111_27 20261112_28 and 20261114_29 are supported')
+        raise StartupBlocked('Only reviewed migration targets 20261022_24, 20261030_25 20261109_26 20261111_27 20261112_28 20261114_29 and 20261116_30 are supported')
     with engine.connect() as conn:
         acquired = conn.scalar(sa.text('SELECT pg_try_advisory_lock(:key)'), {'key': SCHEMA_LOCK})
         conn.commit()
