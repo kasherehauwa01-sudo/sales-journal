@@ -58,3 +58,29 @@ def test_product_and_department_charts_receive_both_comparisons(monkeypatch):
         assert row["previous_period_revenue"]==50
         assert row["previous_year_revenue"]==20
     assert rows[0]["previous_period_checks"]==50
+
+
+def test_summary_returns_both_comparisons_and_keeps_primary_compatibility(monkeypatch):
+    calls=[]
+    async def summary(data,db,start=None,end=None):
+        calls.append((start,end,data.products))
+        amount=3000 if start is None else 1000 if start.year==2025 else 2000
+        return {"revenue":amount,"checks":10 if start is None else 5}
+    monkeypatch.setattr(product_reports,"_summary",summary)
+    data=product_reports.ReportRequest(date_from="2026-09-01",date_to="2026-09-03",products=[{"code":"001","name":"Product"}],compare=True,comparison_modes=["previous_period","previous_year"])
+    result=asyncio.run(product_reports.summary(data,db=None))
+    assert len(calls)==3
+    assert all(call[2]==data.products for call in calls)
+    previous=result["comparisons"]["previous_period"]
+    year=result["comparisons"]["previous_year"]
+    assert previous["previous"]["revenue"]==2000
+    assert year["previous"]["revenue"]==1000
+    assert previous["changes"]["revenue"]=={"absolute":1000,"percent":50}
+    assert year["changes"]["revenue"]=={"absolute":2000,"percent":200}
+    assert result["changes"]==previous["changes"]
+    assert result["previous"]==previous["previous"]
+    calls.clear()
+    result=asyncio.run(product_reports.summary(data.model_copy(update={"compare":False}),db=None))
+    assert len(calls)==1
+    assert result["comparisons"]=={}
+    assert result["changes"] is None

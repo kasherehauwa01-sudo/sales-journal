@@ -48,6 +48,8 @@ def test_receipt_list_deduplicates_and_paginates_with_filters(ledger, monkeypatc
     assert first['pages'] == 2
     assert [first['items'][0]['id'],second['items'][0]['id']] == [2,1]
     assert float(second['items'][0]['total_amount']) == 90
+    assert float(second['items'][0]['selected_amount']) == 50
+    assert float(first['items'][0]['selected_amount']) == 50
 
 
 def test_catalog_identifier_union_keeps_filters_and_deduplicates(monkeypatch):

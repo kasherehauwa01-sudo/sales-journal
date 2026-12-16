@@ -372,27 +372,24 @@ export function ProductSalesReportPage() {
           <>
             <div className="kpis">
               {kpis.map(([label, value, key]) => {
-                const change = report.summary.changes?.[key];
                 return (
                   <div className="kpi" key={key}>
                     <span>{label}</span>
                     <strong>{value}</strong>
-                    {change && (
-                      <small>
-                        {comparisons[0] && <>{comparisonLabels[comparisons[0]]}: </>}
-                        {change.absolute >= 0 ? "+" : ""}
+                    {comparisons.map((mode,index)=>{
+                      const change=report.summary.comparisons?.[mode]?.changes?.[key] || (index===0?report.summary.changes?.[key]:undefined);
+                      if(!change)return null;
+                      return <small key={mode} style={{display:'block'}}>
+                        {comparisonLabels[mode]}: {change.absolute >= 0 ? "+" : ""}
                         {key === "revenue" || key === "discount_amount"
                           ? money(change.absolute)
-                          : number(change.absolute)}{" "}
-                        ·{" "}
-                        {change.percent == null ? "—" : percent(change.percent)}
-                      </small>
-                    )}
+                          : number(change.absolute)} · {change.percent == null ? "—" : percent(change.percent)}
+                      </small>;
+                    })}
                   </div>
                 );
               })}
             </div>
-            {controller.snapshot && <ProductReceipts filters={payload(controller.snapshot.filters)}/>}
             <ReportTable
               rows={report.products}
               compare={controller.snapshot?.filters.compare || false}
@@ -482,6 +479,7 @@ export function ProductSalesReportPage() {
               rows={report.departments}
               comparisons={comparisons}
             />
+            {controller.snapshot && <ProductReceipts filters={payload(controller.snapshot.filters)}/>}
           </>
         )
       )}
