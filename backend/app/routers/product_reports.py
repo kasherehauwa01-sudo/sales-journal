@@ -116,9 +116,14 @@ async def _summary(data, db, start=None, end=None):
 @router.post("/summary")
 async def summary(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):
  modes=comparison_modes(data)
- previous_dates=comparison_period(data.date_from,data.date_to,modes[0]) if modes else None
- current=await _summary(data,db);previous=await _summary(data,db,*previous_dates) if previous_dates else None
- return {"current":current,"previous":previous,"changes":{key:{"absolute":current[key]-previous[key],"percent":_change(current[key],previous[key])} for key in current} if previous else None,"period":{"start":data.date_from,"end":data.date_to},"comparison_period":{"start":previous_dates[0],"end":previous_dates[1]} if previous_dates else None}
+ current=await _summary(data,db)
+ comparisons={}
+ for mode in modes:
+  start,end=comparison_period(data.date_from,data.date_to,mode)
+  previous=await _summary(data,db,start,end)
+  comparisons[mode]={"previous":previous,"changes":{key:{"absolute":current[key]-previous[key],"percent":_change(current[key],previous[key])} for key in current},"period":{"start":start,"end":end}}
+ primary=comparisons.get(modes[0]) if modes else None
+ return {"current":current,"previous":primary["previous"] if primary else None,"changes":primary["changes"] if primary else None,"period":{"start":data.date_from,"end":data.date_to},"comparison_period":primary["period"] if primary else None,"comparisons":comparisons}
 
 async def _products(data,db,start=None,end=None):
  c=await _conditions(data,start,end);revenue=func.sum(SaleItem.quantity*SaleItem.actual_price);units=func.sum(SaleItem.quantity);base=func.sum(SaleItem.quantity*SaleItem.base_price)
@@ -187,8 +192,8 @@ async def managers(data:ReportRequest,db:AsyncSession=Depends(get_report_db)):
 @router.post("/receipts")
 async def receipts(data:ReportRequest,page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),db:AsyncSession=Depends(get_report_db)):
  conditions=await _conditions(data)
- matching=select(SaleItem.sale_id).join(Sale,Sale.id==SaleItem.sale_id).where(*conditions).distinct()
- base=select(Sale.id,Sale.sale_date,Sale.document_number,Sale.client,Sale.department,Sale.total_amount).where(Sale.id.in_(matching))
+ matching=select(SaleItem.sale_id,func.coalesce(func.sum(SaleItem.quantity*SaleItem.actual_price),0).label("selected_amount")).join(Sale,Sale.id==SaleItem.sale_id).where(*conditions).group_by(SaleItem.sale_id).subquery()
+ base=select(Sale.id,Sale.sale_date,Sale.document_number,Sale.client,Sale.department,Sale.total_amount,matching.c.selected_amount).join(matching,matching.c.sale_id==Sale.id)
  total=await db.scalar(select(func.count()).select_from(base.subquery())) or 0
  rows=(await db.execute(base.order_by(Sale.sale_date.desc(),Sale.id.desc()).offset((page-1)*page_size).limit(page_size))).all()
  return {"items":[dict(row._mapping) for row in rows],"total":total,"page":page,"pages":max(1,(total+page_size-1)//page_size)}

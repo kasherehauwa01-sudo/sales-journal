@@ -803,3 +803,24 @@ it("product sales accepts both comparisons and sends the same selection to every
     comparison_modes: ["previous_year"],
   });
 });
+
+it("product KPI cards show both selected comparisons and receipts are the last report section",async()=>{
+  heavy.mockImplementation(async(path:string)=>{
+    if(!path.startsWith('/reports/product-sales/summary'))return json(fixture(path));
+    return json({...fixture(path),comparisons:{
+      previous_period:{changes:{revenue:{absolute:1000,percent:50}}},
+      previous_year:{changes:{revenue:{absolute:2000,percent:200}}},
+    }});
+  });
+  const {container}=render(<ProductSalesReportPage/>);
+  await prepare("Товары");
+  fireEvent.click(screen.getByRole("checkbox",{name:"Сравнить с предыдущим периодом"}));
+  fireEvent.click(screen.getByRole("checkbox",{name:"Сравнить с прошлым годом"}));
+  fireEvent.click(build());
+  await finish(5);
+  const card=container.querySelector('.kpi')!;
+  expect(within(card as HTMLElement).getByText(/Предыдущий период:/).textContent).toContain('50%');
+  expect(within(card as HTMLElement).getByText(/Прошлый год:/).textContent).toContain('200%');
+  const sections=container.querySelectorAll('.product-report > section');
+  expect(sections[sections.length-1].classList.contains('product-receipts')).toBe(true);
+});
