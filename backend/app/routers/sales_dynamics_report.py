@@ -175,6 +175,7 @@ async def report(
     ] = None,
     brands: Annotated[list[str] | None, Query()] = None, folders: Annotated[FolderPairs, Depends(folder_selection)] = None, categories: Annotated[list[str] | None, Query()] = None,
     departments: Annotated[list[str] | None, Query()] = None,
+    article: str | None = None,
 ):
     # Legacy singular department remains supported for existing callers.
     department_scope = departments if departments is not None else department
