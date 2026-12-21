@@ -25,6 +25,11 @@ function dates(kind:PeriodKind){const now=new Date(),from=new Date(now),to=new D
 const periodOptions:Array<[PeriodKind,string]>=[['yesterday','Вчера'],['current_week','Текущая неделя'],['previous_week','Прошлая неделя'],['current_month','Текущий месяц'],['previous_month','Прошлый месяц'],['year','Год'],['custom','Произвольный период']];
 const metricOptions:Array<[Metric,string]>=[['revenue','Выручка'],['sales_count','Количество продаж'],['items_count','Количество товаров'],['average_check','Средний чек'],['average_items_per_sale','Товаров в чеке']];
 const metricMoney=(key:Metric)=>key==='revenue'||key==='average_check';const formatMetric=(key:Metric,value:number)=>metricMoney(key)?money(value):number(value);
+const weekday = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" });
+function chartDate(period: string | undefined, daily: boolean) {
+  return daily && period ? `${date(period)}, ${weekday.format(new Date(period.slice(0, 10)))}` : date(period);
+}
+
 export function SalesDynamicsReportPage() {
   const [folders, setFolders] = useState<string[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
@@ -88,6 +93,9 @@ export function SalesDynamicsReportPage() {
       return {index,period:previous[index]?.period||year[index]?.period,previous_period:previous[index]?.previous_period,year_period:year[index]?.previous_period,currentValue:current?Number(current[metric]):null,previousValue:previous[index]?.previous?Number(previous[index].previous![metric]):null,yearValue:year[index]?.previous?Number(year[index].previous![metric]):null};
     });
   },[data,group,metric,showPrevious,showYear]);
+  const daily = (group || data?.chart.group_by) === "day";
+  const previousRow = daily && showPrevious && chartData.some(point => point.previous_period);
+  const yearRow = daily && showYear && chartData.some(point => point.year_period);
   const cards: Metric[] = [
     "revenue",
     "sales_count",
@@ -249,12 +257,24 @@ export function SalesDynamicsReportPage() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis
                     dataKey="index"
-                    tickFormatter={(_, index) => date(chartData[index]?.period)}
+                    tickFormatter={value => chartDate(chartData[value]?.period, daily)}
+                    minTickGap={12}
+                    height={30 + 16 * (Number(previousRow) + Number(yearRow))}
+                    tick={daily ? ({ x, y, payload }) => {
+                      const point = chartData[payload.value];
+                      return (
+                        <g transform={`translate(${x},${y})`} textAnchor="middle" fontSize={12}>
+                          <text y={12} fill="#2878ff">{chartDate(point.period, true)}</text>
+                          {previousRow && <text y={28} fill="#9b6cff">{chartDate(point.previous_period, true)}</text>}
+                          {yearRow && <text y={previousRow ? 44 : 28} fill="#10a087">{chartDate(point.year_period, true)}</text>}
+                        </g>
+                      );
+                    } : true}
                   />
                   <YAxis width={110} tickFormatter={number} />
                   <Tooltip
-                    labelFormatter={(_,items)=>date(items?.[0]?.payload?.period)}
-                    formatter={(value,name,item)=>[`${formatMetric(metric,Number(value))} · ${date(name==="Прошлый год"?item.payload.year_period:name==="Предыдущий период"?item.payload.previous_period:item.payload.period)}`,String(name)]}
+                    labelFormatter={(_,items)=>chartDate(items?.[0]?.payload?.period, daily)}
+                    formatter={(value,name,item)=>[`${formatMetric(metric,Number(value))} · ${chartDate(item.dataKey === "yearValue" ? item.payload.year_period : item.dataKey === "previousValue" ? item.payload.previous_period : item.payload.period, daily)}`,String(name)]}
                   />
                   <Legend />
                   <Line isAnimationActive={false}
