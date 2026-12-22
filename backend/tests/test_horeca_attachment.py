@@ -3,7 +3,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import xlrd
-
 from app.routers import horeca_reports
 from app.services import scenarios
 

@@ -16,6 +16,7 @@ from app.models import (
     RfmSnapshot,
     RfmSnapshotClient,
     RfmSnapshotState,
+    RfmRefreshState,
     SalesSourceState,
     ImportBatch,
 )
@@ -124,9 +125,15 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
                             text("SELECT pg_advisory_xact_lock(:key)"),
                             {"key": SOURCE_LOCK},
                         )
+                if engine.dialect.name == "postgresql":
+                    await db.execute(
+                        text("SET LOCAL application_name='sales-journal:rfm-build'")
+                    )
                 previous = await active_snapshot(db)
                 signature = await source_signature(db)
-                if background and not refresh_due(previous, signature, end):
+                if background and not await observe_refresh(
+                    db, previous, signature, end
+                ):
                     return {
                         "status": (
                             "current"
@@ -195,6 +202,8 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
                     db.add(RfmSnapshotState(id=1, active_snapshot_id=version))
                 snapshot.calculated_at = datetime.now(timezone.utc)
                 snapshot.duration_ms = round((time.monotonic() - started) * 1000)
+                refresh = await refresh_state(db)
+                refresh.cleanup_pending = True
             result = metadata(snapshot)
         log.info(
             "RFM rebuild success snapshot=%s period_from=%s period_to=%s clients=%s duration_ms=%s",
@@ -204,7 +213,6 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
             result["client_count"],
             result["duration_ms"],
         )
-        return result
     except BaseException as error:
         log.warning(
             "RFM rebuild failure snapshot=%s reason=%s duration_ms=%s",
@@ -217,6 +225,11 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
             round((time.monotonic() - started) * 1000),
         )
         raise
+    # Retention is an independent lane: publication never waits for a backlog.
+    from app.services.rfm_retention import cleanup_requested
+
+    cleanup_requested.set()
+    return result
 
 
 async def source_signature(db):
@@ -271,31 +284,58 @@ async def rebuild_after_sales_update(engine):
 
 async def refresh_tick(engine):
     from app.services.product_analytics_runtime import heavy_operation
+    from app.services.rfm_retention import cleanup_metadata
 
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    async with sessions() as db:
+    async with sessions() as db, db.begin():
         if engine.dialect.name == "postgresql":
             await db.execute(text("SET LOCAL statement_timeout='5s'"))
             await db.execute(text("SET LOCAL lock_timeout='1s'"))
+            if not await db.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RFM_LOCK}
+            ):
+                cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+                return {
+                    "status": "busy",
+                    "publication_status": "busy",
+                    "cleanup_status": cleanup["cleanup_status"],
+                    "cleanup": cleanup,
+                }
         previous = await active_snapshot(db)
         signature = await source_signature(db)
-        due = refresh_due(previous, signature, current_date())
+        due = await observe_refresh(db, previous, signature, current_date())
+
+    async with sessions() as db:
+        cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
     if not due:
         return {
+            "publication_status": (
+                "current"
+                if snapshot_current(previous, signature, current_date())
+                else "pending"
+            ),
+            "cleanup_status": cleanup["cleanup_status"],
+            "cleanup": cleanup,
             "status": (
                 "current"
                 if snapshot_current(previous, signature, current_date())
                 else "pending"
-            )
+            ),
         }
     # Preserve the existing global process memory guard; locks inside the builder
     # are nonblocking so an active import cannot hold this lane/DB transaction open.
     async with heavy_operation():
         async with asyncio.timeout(settings.rfm_refresh_timeout_seconds):
             result = await rebuild_snapshot(engine, coalesce=True, background=True)
-            return (
-                {"status": "current", "snapshot": result} if "id" in result else result
-            )
+    async with sessions() as db:
+        cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+    published = {"status": "current", "snapshot": result} if "id" in result else result
+    return {
+        **published,
+        "publication_status": published["status"],
+        "cleanup_status": cleanup["cleanup_status"],
+        "cleanup": cleanup,
+    }
 
 
 async def refresh_status(db):
@@ -306,12 +346,27 @@ async def refresh_status(db):
         rebuilding = bool(
             await db.scalar(
                 text(
-                    "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=0 AND objsubid=1 AND objid=:key AND mode='ExclusiveLock' AND granted)"
+                    "SELECT EXISTS(SELECT 1 FROM pg_locks JOIN pg_stat_activity a USING(pid) WHERE a.application_name='sales-journal:rfm-build' AND locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=0 AND objsubid=1 AND objid=:key AND mode='ExclusiveLock' AND granted)"
                 ),
                 {"key": RFM_LOCK},
             )
         )
+    from app.services.rfm_retention import cleanup_metadata
+
+    cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+    publication = (
+        "rebuilding"
+        if rebuilding
+        else (
+            "current"
+            if snapshot_current(previous, signature, current_date())
+            else "pending"
+        )
+    )
     return {
+        "publication_status": publication,
+        "cleanup_status": cleanup["cleanup_status"],
+        "cleanup": cleanup,
         "state": (
             "rebuilding"
             if rebuilding
@@ -352,3 +407,61 @@ async def lookup_client(db, name):
         (time.monotonic() - started) * 1000,
     )
     return result if result else (None, None)
+
+
+async def refresh_state(db):
+    # Callers serialize creation/updates with RFM_LOCK, including publication.
+    state = await db.get(RfmRefreshState, 1)
+    if state is None:
+        state = RfmRefreshState(id=1, cleanup_pending=False)
+        db.add(state)
+        await db.flush()
+    return state
+
+
+async def observe_refresh(db, previous, signature, end):
+    """Wait for a durable quiet window, not merely an old last calculation.
+
+    All upload batches are queued together, FTP creates them one at a time, and
+    independent requests may overlap. Progress/status changes reset the window.
+    Status alone never blocks forever: orphan queued/processing rows survive a
+    crash. Live imports are additionally excluded by SOURCE_LOCK in the builder.
+    """
+    activity = (
+        await db.execute(
+            select(
+                func.count().filter(ImportBatch.status == "queued"),
+                func.count().filter(ImportBatch.status == "processing"),
+                func.coalesce(func.sum(ImportBatch.processed_rows), 0),
+                func.max(ImportBatch.started_at),
+                func.max(ImportBatch.finished_at),
+            )
+        )
+    ).one()
+    observed = {
+        "source": signature,
+        "period_to": end.isoformat(),
+        "algorithm": ALGORITHM_VERSION,
+        "activity": [str(value) for value in activity],
+    }
+    state = await refresh_state(db)
+    now = datetime.now(timezone.utc)
+    if state.observed != observed or state.stable_since is None:
+        state.observed = observed
+        state.stable_since = now
+        return False
+    since = state.stable_since
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    return (
+        now - since
+    ).total_seconds() >= settings.rfm_refresh_min_seconds and refresh_due(
+        previous, signature, end, now=now
+    )
+
+
+async def cleanup_snapshots(engine):
+    """Compatibility entry point: bounded pass; never drain all history at once."""
+    from app.services.rfm_retention import cleanup_tick
+
+    return await cleanup_tick(engine)

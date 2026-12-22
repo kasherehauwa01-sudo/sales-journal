@@ -3,13 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from sqlalchemy.dialects.postgresql import asyncpg
-
 from app.database import get_db
 from app.routers import sales_dynamics_report as dynamics
 from app.services import report_folders
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.dialects.postgresql import asyncpg
 
 
 @pytest.mark.parametrize("article", [None, "ABC-1, 002 XYZ"])

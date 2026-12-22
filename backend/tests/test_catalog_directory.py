@@ -416,8 +416,13 @@ def test_synclock_is_nonblocking_and_always_released():
             statements.append(str(stmt))
             return self.acquired
 
-        async def execute(self, stmt, params):
-            statements.append(str(stmt))
+        async def rollback(self):
+            pass
+
+        async def close(self):
+            pass
+
+        invalidated = False
 
         async def commit(self):
             pass
@@ -432,7 +437,10 @@ def test_synclock_is_nonblocking_and_always_released():
             pass
 
     connection = Connection()
-    engine = SimpleNamespace(connect=lambda: connection)
+    async def connect():
+        return connection
+
+    engine = SimpleNamespace(connect=connect, dialect=SimpleNamespace(name="postgresql"))
 
     async def run():
         with pytest.raises(RuntimeError):

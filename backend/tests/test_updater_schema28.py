@@ -165,8 +165,19 @@ def test_generators_no_overwrite_and_static(tmp_path):
     )
 
 
-def test_native_migration28_protected_settings_defaults_and_old_models(pg):
+def test_native_migration28_protected_settings_defaults_and_old_models(pg, tmp_path):
     from uuid import uuid4
+
+    # The reviewed updater validates the launcher bytes and the Alembic head.
+    # Run it with the original backend tree through schema 28.
+    archive = subprocess.check_output(
+        ["git", "archive", "2b92569e9b8af53c3c13f38a7621181797a4e90f", "backend"], cwd=ROOT
+    )
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=archive, check=True)
+    backend = tmp_path / "backend"
+    launcher = backend / "start_backend.py"
+    assert hashlib.sha256(launcher.read_bytes()).hexdigest() == gen.LAUNCHER_SHA256
+    env = {**os.environ, "PYTHONPATH": str(backend)}
 
     nonce = "sales28-" + uuid4().hex
     with pg[0].begin() as db:
@@ -189,11 +200,12 @@ def test_native_migration28_protected_settings_defaults_and_old_models(pg):
                 action,
                 expected,
                 nonce,
-                str(ROOT / "backend/start_backend.py"),
+                str(launcher),
                 gen.LAUNCHER_SHA256,
                 gen.TARGET,
             ],
-            env=dict(os.environ),
+            env=env,
+            cwd=backend,
             capture_output=True,
             text=True,
             timeout=30,

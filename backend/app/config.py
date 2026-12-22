@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     rfm_refresh_min_seconds: int = Field(300, ge=60, le=900)
     rfm_refresh_poll_seconds: int = Field(60, ge=1, le=300)
     rfm_refresh_timeout_seconds: int = Field(900, ge=60, le=3600)
+    rfm_cleanup_batch_size: int = Field(1000, ge=1, le=10000)
+    rfm_cleanup_batch_delay_seconds: float = Field(0.25, ge=0, le=60)
+    rfm_cleanup_max_batches_per_tick: int = Field(20, ge=1, le=100)
+    rfm_cleanup_budget_seconds: float = Field(5, ge=0.1, le=60)
+    rfm_cleanup_poll_seconds: float = Field(5, ge=0.1, le=300)
+    rfm_cleanup_statement_timeout_seconds: int = Field(15, ge=1, le=60)
+    rfm_cleanup_backoff_seconds: int = Field(60, ge=1, le=3600)
+    rfm_cleanup_backoff_max_seconds: int = Field(3600, ge=1, le=86400)
     autoload_timezone: str = "Europe/Moscow"
     clients_vr_api_url: str = "https://kvasmix.ru/vr/clients/api"
     clients_vr_api_token: str = ""

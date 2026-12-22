@@ -33,12 +33,30 @@ An exception/cancellation rolls back B; A remains active. PostgreSQL releases
 locks on transaction/process failure. HTTP lookup reads pointer, version and
 client in **one statement**, so concurrent activation cannot mix generations.
 
-Import refresh runs after successful completion and release of the shared source
-lock. Failed imports do not refresh; partial failed-import rows retain the old
-RFM until a subsequent successful refresh. Refresh failure is logged separately
-and cannot turn a committed successful import into a failed one. Overlapping
-refresh requests wait and can reuse a generation completed after their request.
-Sales deletion queues refresh as a post-response BackgroundTask after commit.
+Import completion wakes the existing background lane after releasing shared source
+ownership. Wake events are only an optimization: the source revision and committed
+ImportBatch counters remain the source of truth, including partial failed imports.
+`rfm_refresh_state` persists the observed source/import activity and quiet-window
+start. Every observed change resets the window (the existing
+`RFM_REFRESH_MIN_SECONDS`, default 300 seconds); the last-build minimum interval
+also applies. Polling adds at most the configured poll interval when workers are
+available. The initial observation after upgrade waits a full quiet window.
+
+Multi-file HTTP requests queue all files and process their background tasks
+sequentially; different HTTP requests may overlap. FTP creates batches one at a
+time. We do not invent a shared batch/session ID or assume all imports belong to
+one series. Queued/processing counts, total processed rows and start/finish times
+participate in the durable observation. Status alone is not an indefinite veto:
+a crashed worker can leave queued/processing rows behind. A live import owns the
+shared SOURCE_LOCK throughout parsing and commits; the background builder tries
+both existing locks and rechecks the quiet window before calculating. No source
+change is acknowledged by an event or by clearing a dirty flag: published source
+provenance must match the database. Changes queued during calculation are therefore
+picked up on later ticks. Backend restarts retain the observation and dirty source.
+A new independent import after a full quiet window legitimately requires another
+calculation; no finite debounce can predict future uploads.
+
+Sales deletion queues a wake-up as a post-response BackgroundTask after commit.
 Neither insights nor RFM report HTTP handlers initiate a population rebuild.
 
 The snapshot builder queries `sales` only. Scoring still calls unchanged
@@ -181,19 +199,50 @@ No production deployment or Calltrack application changes were performed.
 
 ## Operational limits
 
-Old generations are retained for rollback; no automatic deletion policy is added.
-Disk use grows per successful rebuild. Remove only inactive generations under the
-RFM transaction lock after the desired retention period; never delete active data.
+Retention keeps the active snapshot plus the three most recently calculated
+inactive successful snapshots (at most four after successful cleanup). Readers
+and Calltrack use the active pointer; no runtime history consumer or additional
+snapshot FK was found. Older rollback generations beyond these three are no
+longer available.
 
-Rebuild excludes imports/deletions while it reads and persists a stable source.
-It is serialized across workers, not distributed to a separate queue. Background
-execution uses the project's existing in-process mechanism; a container restart
-can interrupt a pending/running refresh. A survives; rerun the CLI after recovery.
-There is no new daily scheduler: without sales updates, metadata becomes stale
-on the next business date; CLI can explicitly refresh it. Outside-project direct
-SQL writes must respect the source lock and request refresh themselves.
+Publication commits a cleanup intent in `rfm_refresh_state`. Cleanup uses a
+**separate transaction**, RFM_LOCK and a locked active pointer; the DELETE also
+explicitly excludes every active pointer. Existing RESTRICT/CASCADE FKs remain
+unchanged. A calculation failure cannot trigger cleanup. A cleanup failure rolls
+back only deletion, keeps the new active generation and leaves the intent for a
+later background tick. Concurrent cleaners/builders serialize across processes.
+There is no startup backfill/delete and no unconditional cleanup of legacy
+history. Normal maintenance may resume an outstanding intent from a previous
+successful publication after restart. An explicit retry is available with
+`python -m scripts.rebuild_rfm_snapshot --cleanup`; it is a no-op without that
+persisted intent. `--status` remains read-only.
 
-## Production deployment commands (not executed)
+Successful cleanup logs snapshot counts before/after, deleted generations and
+clients, duration and `pg_total_relation_size('rfm_snapshot_clients')` before/after.
+Client deletion counts use immutable `client_count` values, validated against
+actual stored rows at publication, avoiding an extra multi-million-row scan.
+Physical table size usually does **not** shrink after DELETE: PostgreSQL reuses
+space after ordinary vacuum. No VACUUM FULL is executed. Cleanup has 1-second
+lock and 300-second statement timeouts; a timed-out initial large cleanup remains
+pending and is logged. Production runtime, WAL/disk pressure and cleanup duration
+must be monitored; the local tests do not benchmark the existing 11 GB table.
+
+Schema revision `20261116_30` adds only an empty service-state table. The checked
+launcher accepts an explicit 29→30 migration job; ordinary startup stays read-only
+and requires revision30. Historical deployment scripts pinned to revision29 must
+not be used unchanged for this release. No production migration/deploy is part of
+this change. The new migration can be downgraded to29; stop the new backend before
+downgrading. Snapshot deletions already committed are not undone by downgrade.
+
+The existing background lane also detects a new business date and algorithm
+version. Outside-project SQL writers must respect SOURCE_LOCK and increment the
+persistent source revision in the same transaction. An in-memory wake alone is
+not sufficient to record arbitrary SQL changes.
+
+## Historical deployment commands for the original snapshot release (not executed)
+
+These older commands are not a revision30 deployment procedure. See the schema
+requirements above; production rollout is outside this change.
 
 Run from the existing production Sales Journal repository root with its normal
 `.env` and Docker Compose v2 configuration. Keep this shell open through rollback
