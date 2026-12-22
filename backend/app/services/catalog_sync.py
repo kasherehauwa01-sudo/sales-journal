@@ -3,14 +3,15 @@
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from app.config import settings
+from app.services.source_control import ResourceBusy, advisory
 from app.services.vrcatalog import catalog_item_image_url
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from app.models import CatalogLookup, CatalogProduct, CatalogSyncState, SaleItem
 from app.services.catalog_attributes import identity, normalize
 from app.services.catalog_lookup_client import (
@@ -33,40 +34,13 @@ class SyncBusy(RuntimeError):
 
 @asynccontextmanager
 async def sync_lock(engine, lock_id=SYNC_LOCK_ID):
-    # Separate nonblocking lock: never hold the analytics lock across network I/O.
-    async with engine.connect() as connection:
-        acquired = await connection.scalar(
-            text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_id}
-        )
-        if not acquired:
-            raise SyncBusy("catalog_sync_already_running")
-        # Session advisory locks survive commit, avoiding an idle transaction
-        # across network requests while retaining the dedicated connection.
-        await connection.commit()
+    # Keep the existing API error while using cancellation-safe session ownership.
+    async with AsyncExitStack() as stack:
         try:
-            yield connection
-        finally:
-
-            async def release():
-                try:
-                    await connection.execute(
-                        text("SELECT pg_advisory_unlock(:key)"), {"key": lock_id}
-                    )
-                    await connection.commit()
-                except BaseException:
-                    await connection.invalidate()  # Never return a locked session to the pool.
-                    raise
-
-            cleanup = asyncio.create_task(release())
-            cancelled = False
-            while not cleanup.done():
-                try:
-                    await asyncio.shield(cleanup)
-                except asyncio.CancelledError:
-                    cancelled = True
-            cleanup.result()
-            if cancelled:
-                raise asyncio.CancelledError
+            connection = await stack.enter_async_context(advisory(engine, key=lock_id))
+        except ResourceBusy as error:
+            raise SyncBusy("catalog_sync_already_running") from error
+        yield connection
 
 
 def now():
