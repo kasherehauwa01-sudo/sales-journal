@@ -1,5 +1,13 @@
 # RFM Coalescing & Retention: аудит готовности к production
 
+> **Обновление после hardening (21 декабря 2026).** Этот документ сохраняет
+> результаты аудита коммита `06d0ca4`. Исправления C1–C3 и новые фактические
+> проверки описаны в [отчёте hardening](rfm_production_hardening_report.md).
+> Новая версия требует схему **31**, переход **29 → 30 → 31** и явный откат
+> **31 → 30 → 29**. Старый раздел о монолитном DELETE относится только к `06d0ca4`.
+> Условия допуска для базы 19 ГБ остаются обязательными; прежние результаты тестов
+> не подменяют новые измерения.
+
 Дата проверки: 17 декабря 2026 года, UTC. Ветка: `feat/rfm-coalescing-retention`.
 Проверен именно коммит **`06d0ca4e33b6b13bb796fc2890c1dcd85a91ca6a`**.
 Все ссылки на приложение ниже закреплены на этом коммите, а не на изменяемой ветке.
@@ -561,3 +569,20 @@ backend/tests/test_updater_schema29.py::test_native_previous_code_with_readonly_
 [PGWAL]: https://www.postgresql.org/docs/16/wal-intro.html "PostgreSQL 16: Write-Ahead Logging"
 [PGREINDEX]: https://www.postgresql.org/docs/16/sql-reindex.html "PostgreSQL 16: REINDEX"
 [PGVACSQL]: https://www.postgresql.org/docs/16/sql-vacuum.html "PostgreSQL 16: VACUUM/FULL"
+
+## Дополнение: устранение C1–C3 в production hardening
+
+Исторические выводы выше относятся к `06d0ca4`. Новая реализация в
+`feat/rfm-production-hardening` проверяется отдельно и не объявляет старые тесты
+доказательством нового кода.
+
+| Замечание | Изменение | Доказательства и границы |
+|---|---|---|
+| C1: большой DELETE/CASCADE | Ограниченный DELETE клиентов, отдельный commit каждого пакета, необратимый retiring_at, CASCADE только пустого заголовка | [retention](../backend/app/services/rfm_retention.py), [PostgreSQL тесты](../backend/tests/test_rfm_hardening.py), [замеры до 1 млн строк](rfm_hardening_benchmark_results.json) |
+| C2: cleanup error скрывался за publication current | Сохраняемые ошибка, попытки, deadline/backoff; отдельные publication_status/cleanup_status, health 503; локальный сигнал при невозможности записать саму ошибку | [health](../backend/app/main.py), [worker](../backend/app/services/background_workers.py), [схема 31](../backend/alembic/versions/20261217_31_rfm_retention_hardening.py) |
+| C3: launcher29 несовместим со схемой30 | Явный checksum-guarded job 29→30→31 и 31→30→29, stopped-runtime/DB guards, прежний launcher проверяется после downgrade | [release tool](../tools/rfm_schema_release.py), [release tests](../backend/tests/test_rfm_schema_release.py); обязательное исключительное maintenance window |
+
+Актуальный вердикт **READY WITH CONDITIONS**, фактические результаты тестов,
+WAL/RAM, остаточные риски 19 ГБ, план выпуска и отката — в
+[rfm_production_hardening_report.md](rfm_production_hardening_report.md).
+Полноразмерная production-копия и реальные диск/реплики в этой работе не проверялись.

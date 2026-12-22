@@ -1,7 +1,7 @@
 """Immutable RFM generations and one transactionally switched active pointer."""
 from datetime import date, datetime
 from decimal import Decimal
-from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
@@ -16,6 +16,7 @@ class RfmSnapshot(Base):
     duration_ms: Mapped[int] = mapped_column(Integer)
     algorithm_version: Mapped[int] = mapped_column(Integer)
     boundaries: Mapped[dict] = mapped_column(JSON)
+    retiring_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RfmSnapshotClient(Base):
@@ -54,3 +55,12 @@ class RfmRefreshState(Base):
     observed: Mapped[dict | None] = mapped_column(JSON)
     stable_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cleanup_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    cleanup_last_error: Mapped[str | None] = mapped_column(String(64))
+    cleanup_last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleanup_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleanup_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cleanup_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cleanup_batches: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    cleanup_deleted_clients: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    cleanup_deleted_snapshots: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")

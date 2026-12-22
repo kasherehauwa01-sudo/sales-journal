@@ -12,9 +12,11 @@ log = logging.getLogger(__name__)
 observations = {}
 
 
-async def periodic(name, operation, *, interval=60, timeout=None, wake=None):
+async def periodic(name, operation, *, interval=60, timeout=None, wake=None, initial_delay=0):
     state = observations.setdefault(name, {"state": "idle"})
     failures = 0
+    if initial_delay:
+        await asyncio.sleep(initial_delay)
     while True:
         started = time.perf_counter()
         state.update(
@@ -28,14 +30,22 @@ async def periodic(name, operation, *, interval=60, timeout=None, wake=None):
             else:
                 async with asyncio.timeout(timeout):
                     result = await operation()
-            failures = 0
-            state.update(
-                state="idle", last_success=datetime.now(timezone.utc).isoformat()
-            )
+            returned_error = isinstance(result, dict) and result.get("status") == "error"
+            failures = failures + 1 if returned_error else 0
+            state["state"] = "idle"
+            if not returned_error:
+                state["last_success"] = datetime.now(timezone.utc).isoformat()
             if isinstance(result, int):
                 state["processed"] = result
             if isinstance(result, dict) and "status" in result:
                 state["result"] = result["status"]
+                for key in ("publication_status", "cleanup_status", "cleanup"):
+                    if key in result:
+                        state[key] = result[key]
+                if result["status"] == "error" or result.get("cleanup_status") == "error":
+                    state["state"] = "error" if result["status"] == "error" else "degraded"
+                    state["error_code"] = result.get("last_error") or result.get("cleanup", {}).get("last_error") or "cleanup_error"
+
         except asyncio.CancelledError:
             state["state"] = "stopped"
             raise
@@ -79,14 +89,26 @@ async def run():
     async def rfm():
         return await rfm_snapshot.refresh_tick(engine)
 
+    from app.services import rfm_retention
+
+    async def retention():
+        return await rfm_retention.cleanup_tick(engine)
+
     from app.services.category_seasonality_snapshot import tick as category_tick
     async def category_seasonality():
         return await category_tick(engine)
 
     rfm_snapshot.refresh_requested = asyncio.Event()
+    rfm_retention.cleanup_requested = asyncio.Event()
     # Existing daily FTP23:55 and hourly scenarios retain their own schedule.
     # Non-network metadata jobs can be safely rolled back on cancellation.
     async with asyncio.TaskGroup() as group:
+        group.create_task(periodic(
+            "rfm_cleanup", retention, interval=settings.rfm_cleanup_poll_seconds,
+            # SQL statement timeouts are persisted inside the batch SAVEPOINT.
+            # An outer cancellation timer would bypass durable error/backoff.
+            wake=rfm_retention.cleanup_requested, initial_delay=settings.rfm_cleanup_poll_seconds,
+        ))
         group.create_task(periodic("category_seasonality", category_seasonality, interval=60))
         group.create_task(periodic("ftp_daily", ftp_autoload.scheduler, interval=60))
         group.create_task(periodic("scenarios", scenarios, interval=60))

@@ -37,12 +37,13 @@ def test_revision_graph_has_one_reviewed_successor():
     config = Config()  # keep Alembic from reconfiguring pytest/global logging
     config.set_main_option('script_location', str(BACKEND/'alembic'))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ['20261116_30']
+    assert scripts.get_heads() == ['20261217_31']
+    assert scripts.get_revision('20261217_31').down_revision=='20261116_30'
     assert scripts.get_revision('20261116_30').down_revision=='20261114_29'
     assert scripts.get_revision('20261114_29').down_revision=='20261112_28'
     assert scripts.get_revision('20261112_28').down_revision=='20261111_27'
     assert scripts.get_revision('20261030_25').down_revision == '20261022_24'
-    assert launcher.DEFAULT_REVISION == '20261116_30'
+    assert launcher.DEFAULT_REVISION == '20261217_31'
     assert launcher.MIGRATION_SOURCES['20261114_29']=={'20261112_28','20261114_29'}
     assert launcher.MIGRATION_SOURCES['20261112_28']=={'20261111_27','20261112_28'}
     assert launcher.MIGRATION_SOURCES['20261030_25'] == {'20261022_24', '20261030_25'}
@@ -66,7 +67,7 @@ def test_frozen_contract_covers_every_new_model_column_and_key():
 
 
 @pytest.mark.parametrize('args,exec_expected', [([], True), (['--check-only'], False), (['--rollback'], True)])
-def test_default_launch_checks26_then_execs_without_migration(monkeypatch, args, exec_expected):
+def test_default_launch_checks31_then_execs_without_migration(monkeypatch, args, exec_expected):
     events = []
     engine = SimpleNamespace(dispose=lambda: events.append('dispose'))
     monkeypatch.setattr(launcher, 'sync_engine', lambda config: engine)
@@ -77,7 +78,7 @@ def test_default_launch_checks26_then_execs_without_migration(monkeypatch, args,
     monkeypatch.setattr(settings, 'analytics_signals_enabled', False)
     monkeypatch.setattr(settings, 'analytics_automation_enabled', False)
     launcher.main(args)
-    assert events[:2] == [('check', '20261116_30'), 'dispose']
+    assert events[:2] == [('check', '20261217_31'), 'dispose']
     assert (len(events) == 3) == exec_expected
     if exec_expected:
         assert events[-1][1] == 'uvicorn'
@@ -111,7 +112,7 @@ def test_migrate_mode_explicitly_checks_disabled_flags_and_never_execs(monkeypat
     assert calls == []
     monkeypatch.setattr(settings, 'analytics_automation_enabled', False)
     launcher.main(['--migrate'])
-    assert calls == [('20261116_30', Base.metadata), 'dispose']
+    assert calls == [('20261217_31', Base.metadata), 'dispose']
     with pytest.raises(launcher.StartupBlocked): launcher.main(['--migrate', '--rollback'])
 
 
@@ -258,19 +259,21 @@ def test_pg_cli_start_and_rollback_leave_schema_and_data_unchanged(pg24, tmp_pat
     def cli(*args):
         return subprocess.run([sys.executable, '-B', str(BACKEND/'start_backend.py'), *args], cwd=BACKEND,
             env=env, capture_output=True, text=True, timeout=30)
-    result = cli('--check-only')
+    # Schema26 is historical: current default startup must refuse it.
+    assert cli('--check-only').returncode == 1
+    result = cli('--check-only', '--expected-revision', '20261109_26')
     assert result.returncode == 0 and 'SCHEMA_PREFLIGHT_OK expected=20261109_26' in result.stdout
     # Exercise actual exec handoff without importing/running business schedulers.
     executable = tmp_path/'uvicorn'
     executable.write_text('#!'+sys.executable+'\nimport json,sys\nprint("FIXTURE_EXEC "+json.dumps(sys.argv[1:]))\n')
     executable.chmod(0o755)
     env['PATH'] = str(tmp_path)+os.pathsep+env['PATH']
-    assert 'FIXTURE_EXEC' in cli().stdout
+    assert 'FIXTURE_EXEC' not in cli().stdout
     result = cli('--rollback', '--expected-revision', '20261109_26')
     assert result.returncode == 0 and '"--lifespan", "off"' in result.stdout
     assert snapshot(engine) == before
     with engine.begin() as conn: conn.execute(sa.text('ALTER TABLE churn_receipts DROP CONSTRAINT uq_churn_receipt_event'))
-    result = cli()
+    result = cli('--rollback', '--expected-revision', '20261109_26')
     assert result.returncode == 1 and 'STARTUP_BLOCKED' in result.stderr and 'FIXTURE_EXEC' not in result.stdout
 
 

@@ -23,6 +23,12 @@ from test_import_control import pg
 from test_sales_control import sales_pg
 
 
+@pytest.fixture(autouse=True)
+def no_cleanup_pause(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "rfm_cleanup_batch_delay_seconds", 0)
+
+
 async def expire_window(sessions):
     async with sessions() as db:
         state = await db.get(RfmRefreshState, 1)
@@ -105,6 +111,7 @@ def test_retention_cascade_and_active_older_than_history(monkeypatch, caplog):
             with caplog.at_level(logging.INFO):
                 for _ in range(7):
                     ids.append((await rfm.rebuild_snapshot(engine, as_of=END))["id"])
+                    await rfm.cleanup_snapshots(engine)
             async with sessions() as db:
                 assert set(await db.scalars(select(RfmSnapshot.id))) == set(ids[-4:])
                 assert set(
@@ -180,9 +187,10 @@ def test_cleanup_error_publication_restart_retry_and_no_startup_deletion(
             event.listen(engine.sync_engine, "before_cursor_execute", fail)
             try:
                 built = await rfm.rebuild_snapshot(engine, as_of=END)
+                assert (await rfm.cleanup_snapshots(engine))["status"] == "error"
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", fail)
-            assert "RFM cleanup failure reason=RuntimeError" in caplog.text
+            assert "RFM cleanup failure" in caplog.text and "RuntimeError" in caplog.text
             async with sessions() as db:
                 assert (await rfm.active_snapshot(db)).id == built["id"]
                 assert (await db.get(RfmRefreshState, 1)).cleanup_pending
@@ -190,8 +198,12 @@ def test_cleanup_error_publication_restart_retry_and_no_startup_deletion(
                     await db.scalar(select(func.count()).select_from(RfmSnapshot)) == 6
                 )
             await engine.dispose()
-            # Automatic retry of a persisted intent, even with no source changes.
-            await rfm.refresh_tick(engine)
+            # Independent cleanup lane resumes the persisted intent after backoff.
+            async with sessions() as db:
+                state = await db.get(RfmRefreshState, 1)
+                state.cleanup_next_attempt_at -= timedelta(seconds=3601)
+                await db.commit()
+            await rfm.cleanup_snapshots(engine)
             async with sessions() as db:
                 assert (
                     await db.scalar(select(func.count()).select_from(RfmSnapshot)) == 4
@@ -334,7 +346,7 @@ def test_migration_additive_and_reversible(sales_pg):
     config.set_main_option(
         "script_location", str(Path(__file__).parents[1] / "alembic")
     )
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261116_30")
     import start_backend as launcher
     from app.models import Base
 

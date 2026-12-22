@@ -1,11 +1,10 @@
 import asyncio, logging
 from contextlib import asynccontextmanager
 from contextlib import suppress
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
 from app.config import settings
-from app.database import engine
+from app.database import engine, get_db
 from app.routers.analytics_signals import router as analytics_signals_router
 from app.routers import catalog_sync,access,analytics,calltrack_integration,category_analytics_report,ftp,horeca_reports,imports,integrations,meta,product_analytics,product_reports,promotion_candidates_report,rfm_report,sales,sales_dynamics_report,store_analytics_report,settings as settings_router,settings_auth
 from app.services.background_workers import run as background_workers
@@ -14,16 +13,20 @@ logging.basicConfig(level=settings.log_level,format="%(asctime)s %(levelname)s %
 log=logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app):
- task=asyncio.create_task(background_workers())
- log.info("Запуск приложения")
+ # Session ownership spans the entire runtime, not just startup preflight.
+ # A schema job fails closed while any new-version backend is alive.
+ from app.services.source_control import advisory
+ from start_backend import SCHEMA_LOCK
  try:
-  try:
-   async with engine.connect() as conn:await conn.execute(text("SELECT 1"));log.info("Подключение к PostgreSQL установлено")
-  except Exception:log.exception("PostgreSQL недоступен при запуске")
-  yield
+  async with advisory(engine, key=SCHEMA_LOCK, shared=True, wait=False):
+   task=asyncio.create_task(background_workers())
+   log.info("Запуск приложения")
+   try:
+    yield
+   finally:
+    task.cancel()
+    with suppress(asyncio.CancelledError):await task
  finally:
-  task.cancel()
-  with suppress(asyncio.CancelledError):await task
   await engine.dispose()
 
 app=FastAPI(title=settings.app_name,root_path=settings.base_path,docs_url="/api/docs",openapi_url="/api/openapi.json",lifespan=lifespan)
@@ -48,3 +51,27 @@ app.include_router(sales_control_router,prefix='/api')
 
 from app.routers.category_seasonality_report import router as category_seasonality_router
 app.include_router(category_seasonality_router, prefix="/api")
+
+
+@app.get("/api/health/rfm")
+async def rfm_health(db=Depends(get_db)):
+ from fastapi.responses import JSONResponse
+ from fastapi.encoders import jsonable_encoder
+ from app.services.rfm_snapshot import refresh_status
+ try:
+  async with asyncio.timeout(5):
+   status = await refresh_status(db)
+  # A connection/permission failure can prevent persisting the error itself.
+  # Expose local worker failure too; never fabricate durable attempt counters.
+  from app.services.background_workers import observations
+  worker = observations.get("rfm_cleanup", {})
+  worker_error = worker.get("state") == "error" and status["cleanup"]["cleanup_pending"]
+  if worker_error:
+   status["cleanup_status"] = "error"
+   status["cleanup_worker_error"] = worker.get("error_code") or "cleanup_unavailable"
+  degraded = status["cleanup_status"] == "error" or status["calculated_at"] is None
+  return JSONResponse(jsonable_encoder({"status": "degraded" if degraded else "ok", **status}),
+                      status_code=503 if degraded else 200)
+ except Exception:
+  log.exception("RFM health unavailable")
+  return JSONResponse({"status":"unavailable", "publication_status":"unknown", "cleanup_status":"unknown"},status_code=503)

@@ -13,8 +13,8 @@ sys.path.insert(0, str(app_root))
 
 import sqlalchemy as sa
 
-SUPPORTED_REVISIONS = {'20261020_23', '20261022_24', '20261030_25', '20261109_26', '20261111_27', '20261112_28', '20261114_29', '20261116_30'}
-DEFAULT_REVISION = '20261116_30'
+SUPPORTED_REVISIONS = {'20261020_23', '20261022_24', '20261030_25', '20261109_26', '20261111_27', '20261112_28', '20261114_29', '20261116_30', '20261217_31'}
+DEFAULT_REVISION = '20261217_31'
 MIGRATION_SOURCES = {
     '20261022_24': {'20261020_23', '20261022_24'},
     '20261030_25': {'20261022_24', '20261030_25'},
@@ -23,6 +23,7 @@ MIGRATION_SOURCES = {
     '20261112_28': {'20261111_27', '20261112_28'},
     '20261114_29': {'20261112_28', '20261114_29'},
     '20261116_30': {'20261114_29', '20261116_30'},
+    '20261217_31': {'20261116_30', '20261217_31'},
 }
 SCHEMA_LOCK = 734190249
 
@@ -450,6 +451,38 @@ def check_sales_control_schema(conn,schema,inspector):
     if not valid:raise StartupBlocked('Revision28 sales index invalid/missing')
 
 
+RFM_HARDENING_COLUMNS = {
+    "cleanup_last_error": ("VARCHAR(64)", True),
+    "cleanup_last_attempt_at": ("TIMESTAMPWITHTIMEZONE", True),
+    "cleanup_next_attempt_at": ("TIMESTAMPWITHTIMEZONE", True),
+    "cleanup_last_success_at": ("TIMESTAMPWITHTIMEZONE", True),
+    "cleanup_failures": ("INTEGER", False),
+    "cleanup_batches": ("BIGINT", False),
+    "cleanup_deleted_clients": ("BIGINT", False),
+    "cleanup_deleted_snapshots": ("BIGINT", False),
+}
+
+
+def check_rfm_hardening_schema(conn, schema, inspector):
+    for table, expected in (("rfm_refresh_state", RFM_HARDENING_COLUMNS),
+                             ("rfm_snapshots", {"retiring_at": ("TIMESTAMPWITHTIMEZONE", True)})):
+        columns = {c["name"]: c for c in inspector.get_columns(table, schema=schema)}
+        for name, (kind, nullable) in expected.items():
+            c = columns.get(name)
+            if c is None or type_name(c["type"], conn.dialect) != kind or c["nullable"] != nullable:
+                raise StartupBlocked("RFM hardening column mismatch: " + name)
+    triggers = set(conn.execute(sa.text("""
+        SELECT t.tgname, c.relname, p.proname, t.tgtype, t.tgenabled
+        FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
+        WHERE n.nspname=:schema AND NOT t.tgisinternal AND t.tgname IN
+          ('rfm_guard_active_snapshot','rfm_guard_retirement')
+    """), {"schema": schema}))
+    if triggers != {("rfm_guard_active_snapshot", "rfm_snapshot_state", "rfm_guard_active_snapshot", 23, "O"),
+                    ("rfm_guard_retirement", "rfm_snapshots", "rfm_guard_retirement", 19, "O")}:
+        raise StartupBlocked("RFM retirement triggers missing/disabled")
+
+
 def check_rfm_refresh_schema(conn, schema, inspector):
     table = "rfm_refresh_state"
     if table not in inspector.get_table_names(schema=schema):
@@ -491,15 +524,18 @@ def _check_schema(conn, metadata, expected):
         inspector = sa.inspect(conn)
         tables = set(inspector.get_table_names(schema=schema))
         for table in metadata.sorted_tables:
-            if expected != "20261116_30" and table.name == "rfm_refresh_state":continue
-            if expected not in ("20261114_29", "20261116_30") and table.name.startswith("category_season_"):continue
-            if expected not in ('20261111_27','20261112_28','20261114_29','20261116_30') and table.name in IMPORT_HISTORY_CONTRACT:
+            if expected not in ("20261116_30", "20261217_31") and table.name == "rfm_refresh_state":continue
+            if expected not in ("20261114_29", "20261116_30", "20261217_31") and table.name.startswith("category_season_"):continue
+            if expected not in ('20261111_27','20261112_28','20261114_29','20261116_30','20261217_31') and table.name in IMPORT_HISTORY_CONTRACT:
                 continue
-            if expected not in ('20261112_28','20261114_29','20261116_30') and table.name in SALES_CONTROL_CONTRACT:continue
+            if expected not in ('20261112_28','20261114_29','20261116_30','20261217_31') and table.name in SALES_CONTROL_CONTRACT:continue
             if table.name not in tables:
                 raise StartupBlocked('Missing required table: '+table.name)
             actual = {c['name']: c for c in inspector.get_columns(table.name, schema=schema)}
             for column in table.columns:
+                if expected != "20261217_31":
+                    if table.name == "rfm_snapshots" and column.name == "retiring_at":continue
+                    if table.name == "rfm_refresh_state" and column.name in RFM_HARDENING_COLUMNS:continue
                 found = actual.get(column.name)
                 expected_type = type_name(column.type, conn.dialect)
                 actual_type = type_name(found['type'], conn.dialect) if found else None
@@ -527,18 +563,19 @@ def _check_schema(conn, metadata, expected):
                 if not any(x['constrained_columns'] == names and x['referred_table'] == target
                            and x['referred_columns'] == columns for x in actual_fks):
                     raise StartupBlocked('Foreign key mismatch: '+table.name)
-        if expected in ('20261030_25', '20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30'):
+        if expected in ('20261030_25', '20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30','20261217_31'):
             check_churn_schema(conn, schema, inspector)
-        if expected in ('20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30'):
-            check_import_control_schema(conn, schema, inspector, historical=expected in ('20261111_27','20261112_28','20261114_29','20261116_30'))
-        if expected in ('20261112_28','20261114_29','20261116_30'):check_sales_control_schema(conn,schema,inspector)
-        if expected in ('20261114_29','20261116_30'):check_category_season_schema(conn,schema,inspector)
-        if expected == '20261116_30':check_rfm_refresh_schema(conn,schema,inspector)
+        if expected in ('20261109_26', '20261111_27','20261112_28','20261114_29','20261116_30','20261217_31'):
+            check_import_control_schema(conn, schema, inspector, historical=expected in ('20261111_27','20261112_28','20261114_29','20261116_30','20261217_31'))
+        if expected in ('20261112_28','20261114_29','20261116_30','20261217_31'):check_sales_control_schema(conn,schema,inspector)
+        if expected in ('20261114_29','20261116_30','20261217_31'):check_category_season_schema(conn,schema,inspector)
+        if expected in ('20261116_30','20261217_31'):check_rfm_refresh_schema(conn,schema,inspector)
+        if expected == '20261217_31':check_rfm_hardening_schema(conn,schema,inspector)
 
 
 def migrate(engine, target, metadata=None):
     if target not in MIGRATION_SOURCES:
-        raise StartupBlocked('Only reviewed migration targets 20261022_24, 20261030_25 20261109_26 20261111_27 20261112_28 20261114_29 and 20261116_30 are supported')
+        raise StartupBlocked('Only reviewed migration targets 20261022_24, 20261030_25 20261109_26 20261111_27 20261112_28 20261114_29 20261116_30 and 20261217_31 are supported')
     with engine.connect() as conn:
         acquired = conn.scalar(sa.text('SELECT pg_try_advisory_lock(:key)'), {'key': SCHEMA_LOCK})
         conn.commit()

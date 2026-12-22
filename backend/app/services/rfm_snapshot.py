@@ -8,7 +8,7 @@ from decimal import Decimal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, func, insert, literal, select, text
+from sqlalchemy import and_, func, insert, literal, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import settings
@@ -125,6 +125,10 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
                             text("SELECT pg_advisory_xact_lock(:key)"),
                             {"key": SOURCE_LOCK},
                         )
+                if engine.dialect.name == "postgresql":
+                    await db.execute(
+                        text("SET LOCAL application_name='sales-journal:rfm-build'")
+                    )
                 previous = await active_snapshot(db)
                 signature = await source_signature(db)
                 if background and not await observe_refresh(
@@ -221,9 +225,10 @@ async def rebuild_snapshot(engine, *, as_of=None, coalesce=False, background=Fal
             round((time.monotonic() - started) * 1000),
         )
         raise
-    # Publication is already committed; cleanup cancellation/failure cannot be
-    # reported as a failed calculation or roll it back. Intent survives either.
-    await cleanup_snapshots(engine)
+    # Retention is an independent lane: publication never waits for a backlog.
+    from app.services.rfm_retention import cleanup_requested
+
+    cleanup_requested.set()
     return result
 
 
@@ -279,11 +284,9 @@ async def rebuild_after_sales_update(engine):
 
 async def refresh_tick(engine):
     from app.services.product_analytics_runtime import heavy_operation
+    from app.services.rfm_retention import cleanup_metadata
 
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    # Retry only an intent committed by a successful publication. An upgrade or
-    # startup with legacy snapshots alone must never trigger deletion.
-    await cleanup_snapshots(engine)
     async with sessions() as db, db.begin():
         if engine.dialect.name == "postgresql":
             await db.execute(text("SET LOCAL statement_timeout='5s'"))
@@ -291,26 +294,48 @@ async def refresh_tick(engine):
             if not await db.scalar(
                 text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RFM_LOCK}
             ):
-                return {"status": "busy"}
+                cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+                return {
+                    "status": "busy",
+                    "publication_status": "busy",
+                    "cleanup_status": cleanup["cleanup_status"],
+                    "cleanup": cleanup,
+                }
         previous = await active_snapshot(db)
         signature = await source_signature(db)
         due = await observe_refresh(db, previous, signature, current_date())
+
+    async with sessions() as db:
+        cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
     if not due:
         return {
+            "publication_status": (
+                "current"
+                if snapshot_current(previous, signature, current_date())
+                else "pending"
+            ),
+            "cleanup_status": cleanup["cleanup_status"],
+            "cleanup": cleanup,
             "status": (
                 "current"
                 if snapshot_current(previous, signature, current_date())
                 else "pending"
-            )
+            ),
         }
     # Preserve the existing global process memory guard; locks inside the builder
     # are nonblocking so an active import cannot hold this lane/DB transaction open.
     async with heavy_operation():
         async with asyncio.timeout(settings.rfm_refresh_timeout_seconds):
             result = await rebuild_snapshot(engine, coalesce=True, background=True)
-            return (
-                {"status": "current", "snapshot": result} if "id" in result else result
-            )
+    async with sessions() as db:
+        cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+    published = {"status": "current", "snapshot": result} if "id" in result else result
+    return {
+        **published,
+        "publication_status": published["status"],
+        "cleanup_status": cleanup["cleanup_status"],
+        "cleanup": cleanup,
+    }
 
 
 async def refresh_status(db):
@@ -321,12 +346,27 @@ async def refresh_status(db):
         rebuilding = bool(
             await db.scalar(
                 text(
-                    "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=0 AND objsubid=1 AND objid=:key AND mode='ExclusiveLock' AND granted)"
+                    "SELECT EXISTS(SELECT 1 FROM pg_locks JOIN pg_stat_activity a USING(pid) WHERE a.application_name='sales-journal:rfm-build' AND locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=0 AND objsubid=1 AND objid=:key AND mode='ExclusiveLock' AND granted)"
                 ),
                 {"key": RFM_LOCK},
             )
         )
+    from app.services.rfm_retention import cleanup_metadata
+
+    cleanup = cleanup_metadata(await db.get(RfmRefreshState, 1))
+    publication = (
+        "rebuilding"
+        if rebuilding
+        else (
+            "current"
+            if snapshot_current(previous, signature, current_date())
+            else "pending"
+        )
+    )
     return {
+        "publication_status": publication,
+        "cleanup_status": cleanup["cleanup_status"],
+        "cleanup": cleanup,
         "state": (
             "rebuilding"
             if rebuilding
@@ -421,87 +461,7 @@ async def observe_refresh(db, previous, signature, end):
 
 
 async def cleanup_snapshots(engine):
-    """Retryable, separately committed retention; never invalidates publication.
+    """Compatibility entry point: bounded pass; never drain all history at once."""
+    from app.services.rfm_retention import cleanup_tick
 
-    RFM_LOCK serializes selection/deletion with builders and other cleaners.
-    Also lock the active pointer and explicitly exclude it in the DELETE. Its
-    RESTRICT FK is the final guard; client rows are removed by their CASCADE FK.
-    """
-    started = time.monotonic()
-    try:
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
-        async with sessions() as db, db.begin():
-            if engine.dialect.name == "postgresql":
-                await db.execute(text("SET LOCAL lock_timeout='1s'"))
-                await db.execute(text("SET LOCAL statement_timeout='300s'"))
-                if not await db.scalar(
-                    text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RFM_LOCK}
-                ):
-                    return {"status": "busy"}
-            refresh = await db.get(RfmRefreshState, 1)
-            if refresh is None or not refresh.cleanup_pending:
-                return {"status": "idle"}
-            state = await db.scalar(
-                select(RfmSnapshotState)
-                .where(RfmSnapshotState.id == 1)
-                .with_for_update()
-            )
-            if state is None:
-                return {"status": "pending"}
-            snapshots = (
-                await db.execute(
-                    select(RfmSnapshot.id, RfmSnapshot.client_count).order_by(
-                        RfmSnapshot.calculated_at.desc(), RfmSnapshot.id.desc()
-                    )
-                )
-            ).all()
-            previous = [row for row in snapshots if row.id != state.active_snapshot_id]
-            obsolete = previous[3:]
-
-            async def size():
-                if engine.dialect.name == "postgresql":
-                    return await db.scalar(
-                        text("SELECT pg_total_relation_size('rfm_snapshot_clients')")
-                    )
-                return None
-
-            before_bytes = await size()
-            if obsolete:
-                await db.execute(
-                    delete(RfmSnapshot).where(
-                        RfmSnapshot.id.in_([row.id for row in obsolete]),
-                        RfmSnapshot.id != state.active_snapshot_id,
-                        ~RfmSnapshot.id.in_(
-                            select(RfmSnapshotState.active_snapshot_id)
-                        ),
-                    )
-                )
-            after_bytes = await size()
-            refresh.cleanup_pending = False
-            result = {
-                "status": "cleaned",
-                "snapshots_before": len(snapshots),
-                "snapshots_after": len(snapshots) - len(obsolete),
-                "deleted_snapshots": len(obsolete),
-                # Immutable populations were count-validated at publication.
-                # Avoid a second scan of millions of rows just for logging.
-                "deleted_clients": sum(row.client_count for row in obsolete),
-                "bytes_before": before_bytes,
-                "bytes_after": after_bytes,
-            }
-        result["duration_ms"] = round((time.monotonic() - started) * 1000)
-        log.info("RFM cleanup success %s", result)
-        return result
-    except asyncio.CancelledError:
-        log.warning(
-            "RFM cleanup cancelled duration_ms=%s",
-            round((time.monotonic() - started) * 1000),
-        )
-        raise
-    except Exception as error:
-        log.error(
-            "RFM cleanup failure reason=%s duration_ms=%s",
-            type(error).__name__,
-            round((time.monotonic() - started) * 1000),
-        )
-        return {"status": "error"}
+    return await cleanup_tick(engine)

@@ -22,6 +22,8 @@ async def run(args):
         else:
             result = await rebuild_snapshot(engine, as_of=args.as_of)
         print(json.dumps(result, default=str, ensure_ascii=False))
+        if args.cleanup and result.get("status") == "error":
+            raise SystemExit(1)
     finally:
         await engine.dispose()
 
