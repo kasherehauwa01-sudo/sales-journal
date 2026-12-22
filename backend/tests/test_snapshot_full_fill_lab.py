@@ -199,7 +199,27 @@ def test_stock_cli_asyncpg_application_owner_smoke(tmp_path):
 
 @pytest.mark.parametrize("version,expected", [("160016", 0), ("160015", 1)])
 def test_runner_control_flow_with_fake_docker_only(tmp_path, version, expected):
+    import shutil
     import subprocess
+
+    # Exercise the real Git guard using the reviewed runtime tree. The worker
+    # and summarizer belong to the current harness, outside the guarded paths.
+    candidate = tmp_path / "candidate"
+    subprocess.run(
+        ["git", "clone", "--shared", "--no-checkout", str(ROOT), str(candidate)],
+        check=True, capture_output=True,
+    )
+    subprocess.run(
+        ["git", "checkout", "--detach", lab.CANDIDATE],
+        cwd=candidate, check=True, capture_output=True,
+    )
+    for relative in (
+        "backend/benchmarks/benchmark_snapshot_fill.py",
+        "tools/summarize_snapshot_fill_lab.py",
+    ):
+        destination = candidate / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, destination)
 
     fake = tmp_path / "bin"
     fake.mkdir()
@@ -246,8 +266,8 @@ elif a[0]=='run':
         FAKE_JOURNAL=str(journal),
     )
     result = subprocess.run(
-        ["bash", "tools/run_snapshot_fill_lab.sh"],
-        cwd=ROOT,
+        ["bash", str(ROOT / "tools/run_snapshot_fill_lab.sh")],
+        cwd=candidate,
         env=env,
         capture_output=True,
         text=True,
