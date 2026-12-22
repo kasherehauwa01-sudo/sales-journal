@@ -573,6 +573,21 @@ def _check_schema(conn, metadata, expected):
         if expected == '20261217_31':check_rfm_hardening_schema(conn,schema,inspector)
 
 
+def migrate_locked(conn, direction, target, root=app_root):
+    """Apply one revision on the PostgreSQL session that owns SCHEMA_LOCK."""
+    from alembic import command
+    from alembic.config import Config
+
+    operations = {"upgrade": command.upgrade, "downgrade": command.downgrade}
+    config = Config()
+    config.set_main_option("script_location", str(root / "alembic"))
+    config.attributes["connection"] = conn
+    with conn.begin():
+        conn.execute(sa.text("SET LOCAL lock_timeout='2s'"))
+        conn.execute(sa.text("SET LOCAL statement_timeout='30s'"))
+        operations[direction](config, target)
+
+
 def migrate(engine, target, metadata=None):
     if target not in MIGRATION_SOURCES:
         raise StartupBlocked('Only reviewed migration targets 20261022_24, 20261030_25 20261109_26 20261111_27 20261112_28 20261114_29 20261116_30 and 20261217_31 are supported')
@@ -588,7 +603,9 @@ def migrate(engine, target, metadata=None):
             conn.commit()
             if current not in MIGRATION_SOURCES[target]:
                 raise StartupBlocked('Unreviewed migration transition: '+current+' -> '+target)
-            if current != target:
+            if current != target and target in {"20261116_30", "20261217_31"}:
+                migrate_locked(conn, "upgrade", target)
+            elif current != target:
                 env = dict(os.environ)
                 # Defaults for the explicit job; preserve deliberate operator overrides.
                 env['PGOPTIONS'] = '-c lock_timeout=2000 -c statement_timeout=30000 '+env.get('PGOPTIONS', '')

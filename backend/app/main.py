@@ -16,9 +16,14 @@ async def lifespan(app):
  # Session ownership spans the entire runtime, not just startup preflight.
  # A schema job fails closed while any new-version backend is alive.
  from app.services.source_control import advisory
- from start_backend import SCHEMA_LOCK
+ from start_backend import DEFAULT_REVISION, SCHEMA_LOCK, StartupBlocked, revision
  try:
-  async with advisory(engine, key=SCHEMA_LOCK, shared=True, wait=False):
+  async with advisory(engine, key=SCHEMA_LOCK, shared=True, wait=False) as connection:
+   if connection is not None:
+    current = await connection.run_sync(revision)
+    await connection.commit()
+    if current != DEFAULT_REVISION:
+     raise StartupBlocked(f"Runtime schema revision differs: {current} != {DEFAULT_REVISION}")
    task=asyncio.create_task(background_workers())
    log.info("Запуск приложения")
    try:

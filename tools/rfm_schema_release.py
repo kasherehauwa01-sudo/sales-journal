@@ -184,20 +184,6 @@ def release_guard(engine):
             conn.commit()
 
 
-def migration_child(direction, target, root=ROOT):
-    env = {
-        **os.environ,
-        "PGOPTIONS": os.environ.get("PGOPTIONS", "")
-        + " -c lock_timeout=2000 -c statement_timeout=30000",
-    }
-    subprocess.run(
-        [sys.executable, "-m", "alembic", direction, target],
-        cwd=root / "backend",
-        env=env,
-        check=True,
-    )
-
-
 def apply_release(
     engine, action, manifest, *, runtime_check, previous_backend=None, root=ROOT
 ):
@@ -229,8 +215,11 @@ def apply_release(
             require_no_clients(conn)
             # Never auto-downgrade on failure. An interrupted migration is resumed
             # from the actual committed version on the next explicit invocation.
-            migration_child(
-                "upgrade" if action == "upgrade" else "downgrade", target, root
+            launcher.migrate_locked(
+                conn,
+                "upgrade" if action == "upgrade" else "downgrade",
+                target,
+                root / "backend",
             )
             launcher._check_schema(conn, Base.metadata, target)
             print(json.dumps({"schema_verified": target, "action": action}), flush=True)
@@ -240,6 +229,7 @@ def apply_release(
     if action == "rollback":
         env = {
             **os.environ,
+            "DATABASE_URL": engine.url.render_as_string(hide_password=False),
             "PYTHONPATH": str(Path(previous_backend).resolve()),
             "ANALYTICS_SIGNALS_ENABLED": "false",
             "ANALYTICS_AUTOMATION_ENABLED": "false",

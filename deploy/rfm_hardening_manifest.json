@@ -2,7 +2,7 @@
   "bridge": "20261116_30",
   "files": {
     "backend/alembic.ini": "3938a5f5e091f5507b2f172d5752160ae84a20bbb05874dfc99dec570acbbf08",
-    "backend/alembic/env.py": "25044a4a7906ca4932bb9549ba858cd9c9a18e23e703794e561a18af8b9ccaf9",
+    "backend/alembic/env.py": "09f7d24e6eadcf20d1bbd6a06f9ff991a0bddc98ed8e6c2bba0041f1709a44bf",
     "backend/alembic/versions/20260914_01_initial.py": "629bde7819646e10a81eba7f9e23b00ba817aa8f3a15671c3468651b30cb1f02",
     "backend/alembic/versions/20260914_02_import_logs.py": "f9fb3e815ba6ce8b680e52521d6e0d697e5690c35d09cb14ec18fefeb4274924",
     "backend/alembic/versions/20260915_03_fix_percent_scale.py": "77f5591ea6c33662f67769844866ffbdf41b5a3e39c53164aea906291b2b0995",
@@ -48,7 +48,7 @@
     "backend/app/importer/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "backend/app/importer/parser.py": "8a77fe3b9995f3f864e72e791b6cd76cf6d923dcbc6c8f985d0561dfcea254d5",
     "backend/app/importer/source_period.py": "8f3e874456069267ebb08a749b528cee8015a905221082eb8559fe14800f09cd",
-    "backend/app/main.py": "00554861f2971f46c9e957674e20a82473a54cbc78d801c883bb347e46be720a",
+    "backend/app/main.py": "05170d55f40b1a141ad389b552c973615e047eb08fd21fea62ec860a29cc0fa4",
     "backend/app/models/__init__.py": "843a9a5edf89f3e7aec8620ccd7e8949752f3c31127558d6e747669250981e32",
     "backend/app/models/analytics_automation.py": "8c73ce891429fd6bc2893142c8bd0858421474ae6189e1dea4f6a9639da9017d",
     "backend/app/models/analytics_delivery.py": "b21ad7bbacf2a4537b6472759ff7315e712f0a47303982561ff05e39ba77d3af",
@@ -194,8 +194,8 @@
     "backend/scripts/prepare_churn_integrity_patch.py": "670a55b147f9afead55691ebd3236dde4b6b8537a2349daaf3dbbcc64a8cb5f3",
     "backend/scripts/rebuild_rfm_snapshot.py": "36fda7afd9e79fbba821dbe90db3dfbf3cd5e0eb549aaa38e61e055ddefeb403",
     "backend/scripts/run_churn_automation.py": "e90fc8c7a4225845a8c2e0240173beb124e433abc80388cdffbcd5d13f390aad",
-    "backend/start_backend.py": "1014848530d269583fae79de9dab29bff8c1771c2bbedbadc0e188a78626c6b0",
-    "tools/rfm_schema_release.py": "eb2d798e15d2f85d05b29022addf7695427999a77d448d165d2628e9ce581d6d"
+    "backend/start_backend.py": "b74306692f8c8ae6da82b2a023e43a28df220c08c9209fe14de878f60a135714",
+    "tools/rfm_schema_release.py": "9f9170c9e1a355f18acc562ff15ee16a74d5066aece32eb9d0818ab8d5e44f0b"
   },
   "format": 1,
   "previous_commit": "7feafc33a94b9415718a90751f5199a988ade39d",

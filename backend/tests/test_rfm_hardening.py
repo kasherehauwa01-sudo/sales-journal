@@ -583,3 +583,73 @@ def test_health_exposes_worker_error_when_database_cannot_record_it(
             app.dependency_overrides.pop(get_db, None)
 
     asyncio.run(run())
+
+
+def test_lifespan_rechecks_revision_under_runtime_lock(hardening_pg, monkeypatch):
+    from app import main
+
+    sync_engine, engine, _, _ = hardening_pg
+    # The launcher succeeds, then the schema changes before uvicorn starts.
+    launcher.check_schema(sync_engine, Base.metadata, "20261217_31")
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(__file__).parents[1] / "alembic")
+    )
+    command.downgrade(config, "20261116_30")
+
+    async def run():
+        worker = AsyncMock()
+        monkeypatch.setattr(main, "engine", engine)
+        monkeypatch.setattr(main, "background_workers", worker)
+        actual_revision = launcher.revision
+
+        def revision_under_lock(conn):
+            assert conn.scalar(
+                text(
+                    """
+                    SELECT EXISTS (
+                      SELECT 1 FROM pg_locks
+                      WHERE pid=pg_backend_pid() AND locktype='advisory'
+                        AND classid=0 AND objid=:key AND objsubid=1
+                        AND mode='ShareLock' AND granted
+                    )
+                """
+                ),
+                {"key": launcher.SCHEMA_LOCK},
+            )
+            return actual_revision(conn)
+
+        monkeypatch.setattr(launcher, "revision", revision_under_lock)
+        with pytest.raises(launcher.StartupBlocked, match="revision"):
+            async with main.lifespan(main.app):
+                pytest.fail("Schema31 runtime started on schema30")
+        worker.assert_not_called()
+        async with engine.begin() as conn:
+            assert await conn.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:k)"),
+                {"k": launcher.SCHEMA_LOCK},
+            )
+
+    asyncio.run(run())
+
+
+def test_lock_timeout_preserves_rows_and_persists_retry(hardening_pg):
+    _, engine, sessions, _ = hardening_pg
+
+    async def run():
+        await populate(engine, sessions)
+        saved = await counts(sessions)
+        async with engine.begin() as blocker:
+            await blocker.execute(text("SELECT id FROM rfm_snapshot_state FOR UPDATE"))
+            result = await retention.cleanup_batch(engine)
+
+        assert result["status"] == "error" and result["last_error"] == "55P03"
+        assert result["failure_count"] == 1
+        assert result["next_attempt_at"] > result["last_attempt_at"]
+        assert await counts(sessions) == saved
+        async with sessions() as db:
+            status = await rfm.refresh_status(db)
+            assert status["cleanup"]["last_error"] == "55P03"
+            assert status["cleanup"]["failure_count"] == 1
+
+    asyncio.run(run())

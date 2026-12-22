@@ -15,7 +15,7 @@ import tarfile
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import event, text
 from test_import_control import pg
 from test_sales_control import sales_pg
 import start_backend as launcher
@@ -73,21 +73,21 @@ def test_release_upgrade_interruption_resume_and_reviewed_rollback(
         tar.extractall(tmp_path, filter="data")
     previous = tmp_path / "backend"
     release.verify_previous(previous, manifest)
-    original = release.migration_child
+    original = launcher.migrate_locked
 
-    def interrupted(direction, target, root):
+    def interrupted(conn, direction, target, root):
         if target == release.R31:
             raise RuntimeError("simulated interruption")
-        original(direction, target, root)
+        original(conn, direction, target, root)
 
-    monkeypatch.setattr(release, "migration_child", interrupted)
+    monkeypatch.setattr(launcher, "migrate_locked", interrupted)
     with pytest.raises(RuntimeError, match="simulated"):
         release.apply_release(
             engine, "upgrade", manifest, runtime_check=lambda: ["stopped"]
         )
     with engine.connect() as conn:
         assert launcher.revision(conn) == release.R30
-    monkeypatch.setattr(release, "migration_child", original)
+    monkeypatch.setattr(launcher, "migrate_locked", original)
     assert (
         release.apply_release(
             engine, "upgrade", manifest, runtime_check=lambda: ["stopped"]
@@ -273,3 +273,68 @@ def test_invalid_manifest_is_rejected_before_importing_bundle_code(tmp_path):
     )
     assert result.returncode != 0 and "Unreviewed manifest checksum" in result.stderr
     assert "UNVERIFIED_CODE_EXECUTED" not in result.stderr
+
+
+def test_release_migrates_on_guarded_connection_not_subprocess_settings(
+    request, monkeypatch
+):
+    engine, *_ = request.getfixturevalue("sales_pg")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(ROOT / "backend/alembic"))
+    command.upgrade(cfg, release.R29)
+
+    # A child with a separate effective configuration must not run a migration.
+    # This database does not exist and is on the isolated localhost test server.
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        engine.url.set(database="rfm_audit_missing_database").render_as_string(
+            hide_password=False
+        ),
+    )
+    guarded_pids = set()
+    ddl_pids = set()
+    ddl_seen = []
+
+    def observe_sql(conn, cursor, statement, params, context, many):
+        driver = conn.connection.driver_connection
+        if statement.startswith("SELECT pg_try_advisory_lock("):
+            guarded_pids.add(driver.info.backend_pid)
+        if statement.lstrip().startswith(
+            ("CREATE TABLE rfm_refresh_state", "ALTER TABLE rfm_snapshots")
+        ):
+            ddl_seen.append(statement)
+            ddl_pids.add(driver.info.backend_pid)
+            with driver.cursor() as probe:
+                probe.execute(
+                    """
+                    SELECT EXISTS (
+                      SELECT 1 FROM pg_locks
+                      WHERE pid=pg_backend_pid() AND locktype='advisory'
+                        AND classid=0 AND objid=%s AND objsubid=1
+                        AND mode='ExclusiveLock' AND granted
+                    )
+                """,
+                    (launcher.SCHEMA_LOCK,),
+                )
+                assert probe.fetchone() == (True,)
+
+    def unexpected_child(*args, **kwargs):
+        pytest.fail("Release upgrade spawned subprocess DDL")
+
+    monkeypatch.setattr(release.subprocess, "run", unexpected_child)
+    event.listen(engine, "before_cursor_execute", observe_sql)
+    try:
+        assert (
+            release.apply_release(
+                engine, "upgrade", {}, runtime_check=lambda: ["stopped"]
+            )["schema"]
+            == release.R31
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_sql)
+
+    assert len(guarded_pids) == 1 and ddl_pids == guarded_pids
+    assert any("CREATE TABLE rfm_refresh_state" in stmt for stmt in ddl_seen)
+    assert any("ALTER TABLE rfm_snapshots" in stmt for stmt in ddl_seen)
+    with engine.connect() as conn:
+        assert launcher.revision(conn) == release.R31
