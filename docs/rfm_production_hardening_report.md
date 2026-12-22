@@ -143,9 +143,9 @@ Tool требует явные Compose project/service, непустой инв�
 с неё. При ошибке внутри DDL 31 транзакция откатывается. Никакого автоматического
 downgrade после ошибки нет. Timeout DDL: lock 2s, отдельный statement 30s.
 
-Manifest данного релиза: `deploy/rfm_hardening_manifest.json`, SHA256
-`ae94a302ae92285d5f06ddf39457617affdb1f2e872fdaec25b628756afd98ae`.
-Проверен локально до публикации; история updater28/29 и их pins не переписаны.
+Для синхронизированной версии актуальный SHA256 `deploy/rfm_hardening_manifest.json`
+указан в [отчёте о синхронизации с main](rfm_main_sync_report.md).
+Исторические значения checksum updater28/29 сохранены.
 
 **Граница гарантии:** старые backend не владеют runtime SCHEMA_LOCK. Ни проверка
 Docker, ни pg_stat_activity не являются запретом для внешнего оператора/оркестратора

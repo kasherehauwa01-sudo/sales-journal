@@ -1,7 +1,8 @@
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import {SalesDynamicsReportPage} from '../src/pages/SalesDynamicsReportPage';
-vi.mock('recharts',()=>{const Box=({children}:any)=><div>{children}</div>;return {CartesianGrid:()=>null,Legend:()=>null,Line:({name}:any)=><span data-testid="comparison-line">{name}</span>,LineChart:({children,data}:any)=><div data-testid="chart-data" data-points={JSON.stringify(data)}>{children}</div>,ResponsiveContainer:Box,Tooltip:()=>null,XAxis:()=>null,YAxis:()=>null};});
+const chartProps = vi.hoisted(() => ({ axis: vi.fn(), tooltip: vi.fn() }));
+vi.mock('recharts',()=>{const Box=({children}:any)=><div>{children}</div>;return {CartesianGrid:()=>null,Legend:()=>null,Line:({name}:any)=><span data-testid="comparison-line">{name}</span>,LineChart:({children,data}:any)=><div data-testid="chart-data" data-points={JSON.stringify(data)}>{children}</div>,ResponsiveContainer:Box,Tooltip:(props:any)=>{chartProps.tooltip(props);return null},XAxis:(props:any)=>{chartProps.axis(props);return null},YAxis:()=>null};});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 it('selects multiple clients with search and comparison only when explicitly generating',async()=>{
   const period={start:'2026-09-01',end:'2026-09-30'},comparison={current:10,previous:5,difference:5,change_percent:100};
@@ -84,4 +85,45 @@ it('switches day/week/month chart points without another request or dirty filter
   fireEvent.click(screen.getByRole('button',{name:'По дням'}));expect(points()).toHaveLength(2);
   expect(fetch.mock.calls.filter(([url])=>url.includes('/reports/sales-dynamics?'))).toHaveLength(1);
   expect(screen.queryByText(/Параметры изменены/)).toBeNull();
+});
+
+it('matches sparse ticks to tooltip dates and shows each daily comparison weekday', async () => {
+  const period = {start:'2026-11-30', end:'2026-12-14'};
+  const metrics = Object.fromEntries(['revenue','sales_count','items_count','average_check','average_items_per_sale']
+    .map(key => [key, {current:10, previous:5, difference:5, change_percent:100}]));
+  const series = (comparisonDate: string) => {
+    const points = ['2026-11-30','2026-12-07','2026-12-14'].map((period,index) => ({
+      index, period, previous_period:comparisonDate, current:{revenue:10}, previous:{revenue:5},
+    }));
+    const day = {group_by:'day', points};
+    return {period, metrics, chart:day, chart_groupings:{day, week:{group_by:'week',points}}};
+  };
+  const report = {
+    ...series('2026-11-28'), requested_period:period, previous_period:period,
+    comparisons:{previous_period:series('2026-11-28'), previous_year:series('2025-12-14')},
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url:string) => new Response(JSON.stringify(
+    url.includes('/filters') ? {departments:[]} : url.includes('/reports/sales-dynamics?') ? report : []
+  ))));
+  render(<SalesDynamicsReportPage/>);
+  fireEvent.click(screen.getByRole('button',{name:'Сформировать отчёт'}));
+  const chart = await screen.findByTestId('chart-data');
+  const payload = JSON.parse(chart.getAttribute('data-points')!)[2];
+  const axis = () => chartProps.axis.mock.lastCall![0];
+  const tooltip = chartProps.tooltip.mock.lastCall![0];
+  // Recharts skips the middle tick, so visible tick 1 represents data point 2.
+  expect(axis().tickFormatter(2, 1)).toBe('14.12.2026, пн');
+  expect(tooltip.labelFormatter(2, [{payload}])).toBe(axis().tickFormatter(2, 1));
+  const tick = () => <svg>{axis().tick({x:100,y:0,payload:{value:2},index:1})}</svg>;
+  const labels = render(tick());
+  for (const [dataKey, expected] of [['currentValue','14.12.2026, пн'],['previousValue','28.11.2026, сб'],['yearValue','14.12.2025, вс']]) {
+    expect(labels.container.textContent).toContain(expected);
+    expect(tooltip.formatter(10, '', {dataKey,payload})[0]).toContain(expected);
+  }
+  fireEvent.click(screen.getByRole('checkbox',{name:'Прошлый год'}));
+  labels.rerender(tick());
+  expect(labels.container.textContent).not.toContain('14.12.2025');
+  fireEvent.click(screen.getByRole('button',{name:'По неделям'}));
+  expect(axis().tickFormatter(2, 1)).toBe('14.12.2026');
+  expect(axis().tickFormatter(1, 0)).toBe('07.12.2026');
 });

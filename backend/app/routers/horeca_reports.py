@@ -4,7 +4,7 @@ import asyncio
 from io import BytesIO
 from datetime import datetime,timezone
 from fastapi import APIRouter,Depends,HTTPException
-from openpyxl import Workbook
+from xlwt import Workbook
 from pydantic import BaseModel,Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,10 +58,11 @@ async def send_report(token:str,data:SendSelection,db:AsyncSession=Depends(get_d
  if not products:raise HTTPException(422,"Не выбраны товары для отправки")
  try:recipients=parse_recipient_emails(scenario.reply_emails)
  except ValueError as exc:raise HTTPException(422,str(exc)) from exc
- book=Workbook();sheet=book.active;sheet.title="Товары"
+ book=Workbook();sheet=book.add_sheet("Товары")
  # Первая строка намеренно остается пустой согласно формату импорта ОМиР.
- for index,code in enumerate(omir_codes(products),2):sheet.cell(index,1,code)
- sheet.freeze_panes="A2";sheet.column_dimensions["A"].width=24;output=BytesIO();book.save(output)
+ for index,code in enumerate(omir_codes(products),1):sheet.write(index,0,code)
+ sheet.panes_frozen=True;sheet.horz_split_pos=1;sheet.col(0).width=24*256
+ output=BytesIO();book.save(output)
  try:await asyncio.to_thread(_send,smtp,recipients,"Товары HoReCa для ОМиР",f"Выбрано товаров: {len(products)}",output.getvalue())
  except Exception as exc:raise HTTPException(502,f"Не удалось отправить письмо: {exc}") from exc
  return {"sent":True,"products":len(products),"recipients":len(recipients)}

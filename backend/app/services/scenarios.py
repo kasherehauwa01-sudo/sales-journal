@@ -19,7 +19,7 @@ logger=logging.getLogger(__name__)
 def _send(config:SmtpConfig,to:str|list[str],subject:str,body:str,attachment:bytes|None=None):
  recipients=[to] if isinstance(to,str) else to
  message=EmailMessage();message["Subject"]=subject;message["From"]=f"{config.sender_name} <{config.sender_email}>";message["To"]=", ".join(recipients);message.set_content(body)
- if attachment:message.add_attachment(attachment,maintype="application",subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",filename="Продажи HoReCa.xlsx")
+ if attachment:message.add_attachment(attachment,maintype="application",subtype="vnd.ms-excel",filename="Продажи HoReCa.xls")
  client=smtplib.SMTP_SSL(config.host,config.port,timeout=30) if config.security=="SSL" else smtplib.SMTP(config.host,config.port,timeout=30)
  try:
   if config.security=="STARTTLS":client.starttls()
